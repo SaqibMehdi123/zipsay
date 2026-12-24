@@ -17,6 +17,8 @@ pub struct Settings {
     /// How long a lone Ctrl, Shift, Alt or Windows key may hold things up
     /// before we pause properly and say so.
     pub modifier_limit: Millis,
+    /// How long an announced event may take to arrive without its tag.
+    pub expect_window: Millis,
 }
 
 impl Default for Settings {
@@ -26,6 +28,7 @@ impl Default for Settings {
             move_window: 300,
             move_events: 3,
             modifier_limit: 3_000,
+            expect_window: 250,
         }
     }
 }
@@ -65,6 +68,7 @@ pub struct Detector {
     pointer: Point,
     device_moves: Track,
     injected_moves: Track,
+    expected: VecDeque<(Millis, Kind)>,
     taken_over: Option<Rule>,
 }
 
@@ -79,14 +83,44 @@ impl Detector {
             pointer,
             device_moves: Track::default(),
             injected_moves: Track::default(),
+            expected: VecDeque::new(),
             taken_over: None,
         }
+    }
+
+    /// Announces an event just before we send it.
+    ///
+    /// Some mouse and touchpad drivers pass our input on without its tag. An
+    /// announcement excuses one identical event. Where the tag survives, that is
+    /// our own event, so nothing is left over to hide a person's.
+    pub fn expect(&mut self, now: Millis, kind: Kind) {
+        self.forget_old_announcements(now);
+        self.expected.push_back((now, kind));
+    }
+
+    fn forget_old_announcements(&mut self, now: Millis) {
+        let window = self.settings.expect_window;
+        self.expected
+            .retain(|&(at, _)| now.saturating_sub(at) <= window);
+    }
+
+    fn is_ours(&mut self, event: Event) -> bool {
+        // A real device never sends our input, however similar it looks.
+        if event.source == Source::Device {
+            return false;
+        }
+        self.forget_old_announcements(event.at);
+        let announced = self.expected.iter().position(|&(_, k)| k == event.kind);
+        if let Some(index) = announced {
+            self.expected.remove(index);
+        }
+        event.source == Source::Ours || announced.is_some()
     }
 
     /// Takes in one event and returns what Zipsay may do now.
     pub fn observe(&mut self, event: Event) -> State {
         let moved = self.follow_pointer(event.kind);
-        if event.source != Source::Ours
+        if !self.is_ours(event)
             && let Some(rule) = self.judge(event, moved)
         {
             self.taken_over.get_or_insert(rule);
@@ -149,7 +183,7 @@ impl Detector {
             }
             Kind::KeyDown(_) => Some(Rule::Key),
             Kind::ButtonDown(_) => Some(Rule::Button),
-            Kind::Wheel => Some(Rule::Wheel),
+            Kind::Wheel(_) | Kind::SideWheel(_) => Some(Rule::Wheel),
             Kind::Move(_) => {
                 // Kept apart so that one jump made by another program can't add
                 // to the shaking of a jittery mouse.

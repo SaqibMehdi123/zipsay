@@ -23,6 +23,7 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - Direction: small, Windows-first, reliability before features
 - Choice of technology
 - The rules that tell a person's input from Zipsay's own, with tests
+- The code that sends keyboard and mouse input, and a [probe](../crates/driver/examples/tag_probe.rs) that checks we can recognise it afterwards
 - Automatic checks on every change: formatting, tests on Windows, Mac and Linux, licences and known vulnerabilities
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
@@ -84,7 +85,8 @@ We'll also stop if a small, signed Windows app publishes 90% or better on real a
 **Cost:** plainer screens and more work by hand. If the prototype disappoints, we'll use Tauri for the settings and history screens.
 
 ### 12. Anything we didn't send counts as a person
-**Why:** similar apps stop by mistake because they confuse their own input with yours, or they ignore people using an on-screen keyboard or remote control. We tag what we send and treat everything else as you, apart from noise such as a jittery mouse.
+**Why:** similar apps stop by mistake because they confuse their own input with yours, or they ignore people using an on-screen keyboard or remote control. We tag what we send and treat everything else as you, apart from noise such as a jittery mouse. Some drivers are reported to remove the tag, so we also announce each event first, and one announcement excuses one identical event.
+**Tested:** all 1,200 tagged events came back intact on one Windows 11 laptop with an Alps touchpad driver. The scrolls were tiny ones, and other computers may behave differently.
 **Cost:** a few tools that rewrite key presses may pause Zipsay when they shouldn't. Very slow mouse movement isn't noticed either, so the stop key has to work on its own.
 
 ## Still open
@@ -92,5 +94,6 @@ We'll also stop if a small, signed Windows app publishes 90% or better on real a
 | Question | How we'll settle it |
 |---|---|
 | Our own screen control code, or an existing library? | We plan to write our own, then measure both on Windows |
+| Can our tests build on [Windows Agent Arena](https://github.com/microsoft/WindowsAgentArena)? | Look at it before writing our own |
 | How do we avoid Windows warnings on early versions? | Check which signing options are open to a new project |
 | How fast is it on an 8 GB laptop? | Measure it. Until then we publish no speed claims |

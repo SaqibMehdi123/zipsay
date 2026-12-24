@@ -89,7 +89,9 @@ pub enum Kind {
     KeyUp(Key),
     ButtonDown(Button),
     ButtonUp(Button),
-    Wheel,
+    /// How far it turned. 120 is one notch.
+    Wheel(i32),
+    SideWheel(i32),
     Move(Point),
 }
 

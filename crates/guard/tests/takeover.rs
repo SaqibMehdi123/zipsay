@@ -57,7 +57,7 @@ fn a_click_or_a_scroll_takes_over() {
         State::TakenOver(Rule::Button)
     );
     assert_eq!(
-        detector().observe(event(0, Source::Device, Kind::Wheel)),
+        detector().observe(event(0, Source::Device, Kind::Wheel(120))),
         State::TakenOver(Rule::Wheel)
     );
 }
@@ -67,7 +67,7 @@ fn on_screen_keyboards_and_remote_tools_count_as_a_person() {
     for kind in [
         Kind::KeyDown(A),
         Kind::ButtonDown(Button::Left),
-        Kind::Wheel,
+        Kind::Wheel(120),
     ] {
         let state = detector().observe(event(0, Source::Injected, kind));
         assert!(matches!(state, State::TakenOver(_)), "{kind:?} was missed");
@@ -127,7 +127,7 @@ fn nothing_we_send_ever_counts() {
             1 => Kind::KeyUp(Key(dice.roll(256) as u16)),
             2 => Kind::ButtonDown(Button::Left),
             3 => Kind::ButtonUp(Button::Left),
-            4 => Kind::Wheel,
+            4 => Kind::Wheel(120),
             _ => at(dice.roll(4000) as i32 - 2000, dice.roll(2000) as i32 - 1000),
         };
         assert_eq!(d.observe(event(t, Source::Ours, kind)), State::Clear);
@@ -208,6 +208,72 @@ fn clicking_confirm_with_a_shaky_hand_is_ignored() {
         e.on_our_window = true;
         assert_eq!(d.observe(e), State::Clear);
     }
+}
+
+// Some drivers pass our input on without its tag.
+
+/// Everything we might send, as announced and as it would come back.
+const SENT: [Kind; 6] = [
+    Kind::Wheel(-120),
+    Kind::SideWheel(120),
+    Kind::Move(Point { x: 900, y: 80 }),
+    Kind::ButtonDown(Button::Left),
+    Kind::ButtonUp(Button::Left),
+    Kind::KeyDown(A),
+];
+
+#[test]
+fn our_input_is_recognised_without_its_tag() {
+    for kind in SENT {
+        let mut d = detector();
+        for round in 0..300 {
+            d.expect(round * 20, kind);
+            let state = d.observe(event(round * 20 + 8, Source::Injected, kind));
+            assert_eq!(state, State::Clear, "{kind:?} was mistaken for a person");
+        }
+    }
+}
+
+#[test]
+fn one_announcement_excuses_only_one_event() {
+    let mut d = detector();
+    d.expect(0, Kind::Wheel(-120));
+    d.observe(event(5, Source::Injected, Kind::Wheel(-120)));
+    let extra = d.observe(event(10, Source::Injected, Kind::Wheel(-120)));
+    assert_eq!(extra, State::TakenOver(Rule::Wheel));
+}
+
+#[test]
+fn a_remote_person_pressing_the_same_key_is_noticed_when_the_tag_works() {
+    let mut d = detector();
+    d.expect(0, Kind::KeyDown(A));
+    d.observe(event(5, Source::Ours, Kind::KeyDown(A)));
+    let person = d.observe(event(6, Source::Injected, Kind::KeyDown(A)));
+    assert_eq!(person, State::TakenOver(Rule::Key));
+}
+
+#[test]
+fn an_announcement_never_excuses_something_different() {
+    let mut d = detector();
+    d.expect(0, Kind::Wheel(-120));
+    let state = d.observe(event(5, Source::Injected, Kind::Wheel(120)));
+    assert_eq!(state, State::TakenOver(Rule::Wheel));
+}
+
+#[test]
+fn an_announcement_never_excuses_a_real_device() {
+    let mut d = detector();
+    d.expect(0, Kind::KeyDown(A));
+    let state = d.observe(event(5, Source::Device, Kind::KeyDown(A)));
+    assert_eq!(state, State::TakenOver(Rule::Key));
+}
+
+#[test]
+fn an_old_announcement_no_longer_counts() {
+    let mut d = detector();
+    d.expect(0, Kind::KeyDown(A));
+    let state = d.observe(event(251, Source::Injected, Kind::KeyDown(A)));
+    assert_eq!(state, State::TakenOver(Rule::Key));
 }
 
 // Starting a task and holding modifiers.
