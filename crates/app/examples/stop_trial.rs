@@ -36,7 +36,7 @@ mod trial {
         WH_KEYBOARD_LL,
     };
     use zipsay::session::{Session, StopReport};
-    use zipsay::supervisor::{StopKey, watch};
+    use zipsay::supervisor::{StopKey, Supervisor};
     use zipsay_driver::batch::{Batch, Input};
     use zipsay_driver::input;
     use zipsay_driver::protocol::Outcome;
@@ -118,6 +118,7 @@ mod trial {
         not_gone: usize,
         slowest_stop: Duration,
         last_effect: Duration,
+        last_release: Duration,
     }
 
     pub fn run() -> ExitCode {
@@ -133,6 +134,8 @@ mod trial {
         );
 
         listen();
+        let supervisor = with_key
+            .then(|| Supervisor::start(StopKey::default()).expect("another app uses the stop key"));
         let mut dice = seed;
         let mut totals = Totals::default();
         for number in 0..runs {
@@ -140,7 +143,7 @@ mod trial {
             dice ^= dice >> 7;
             dice ^= dice << 17;
             let busy_for = Duration::from_micros(dice % 25_000);
-            one_stop(&mut totals, busy_for, number % 2 == 1, with_key);
+            one_stop(&mut totals, busy_for, number % 2 == 1, supervisor.as_ref());
         }
 
         println!("Batches sent before stops   {}", totals.batches);
@@ -149,6 +152,7 @@ mod trial {
         println!("  although it wasn't frozen {}", totals.unexpected_kills);
         println!("Slowest stop                {:.1?}", totals.slowest_stop);
         println!("Last key press after a stop {:.1?}", totals.last_effect);
+        println!("Last key let go after it    {:.1?}", totals.last_release);
         println!("Presses after {LIMIT:?}       {}", totals.late);
         println!("Keys left held              {}", totals.held);
         println!("Drivers that didn't go away {}", totals.not_gone);
@@ -161,15 +165,19 @@ mod trial {
         }
     }
 
-    fn one_stop(totals: &mut Totals, busy_for: Duration, frozen: bool, with_key: bool) {
+    fn one_stop(
+        totals: &mut Totals,
+        busy_for: Duration,
+        frozen: bool,
+        by_key: Option<&Supervisor>,
+    ) {
         SEEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
         let session = Session::start(&driver_path(), TAG).expect("the driver didn't start");
         let session = Arc::new(session);
-        let watched = with_key.then(|| {
-            watch(Arc::clone(&session), StopKey::default()).expect("the stop key is in use")
-        });
-        if !with_key {
-            session.renew().expect("the driver went away");
+        let (ended_in, ended) = channel();
+        match by_key {
+            Some(supervisor) => supervisor.guard(Arc::clone(&session), ended_in),
+            None => session.renew().expect("the driver went away"),
         }
         let (started_in, started) = channel();
         let worker = {
@@ -187,8 +195,8 @@ mod trial {
         }
 
         let pressed = Instant::now();
-        let report: StopReport = match watched {
-            Some(report) => {
+        let report: StopReport = match by_key {
+            Some(_) => {
                 let keys = [0x11, 0x10, 0x08];
                 let press = keys.iter().map(|key| Input::KeyDown(*key));
                 let release = keys.iter().rev().map(|key| Input::KeyUp(*key));
@@ -196,9 +204,8 @@ mod trial {
                 let combination = combination.expect("the combination is balanced");
                 // Sent without our tag, as a person's remote keyboard would.
                 input::send(&combination, NOT_OURS).expect("Windows refused the stop key");
-                report
-                    .recv_timeout(Duration::from_secs(2))
-                    .expect("the stop key did nothing")
+                let ended = ended.recv_timeout(Duration::from_secs(2));
+                ended.expect("the stop key did nothing").report
             }
             None => session.stop().expect("nobody else stopped it"),
         };
@@ -215,6 +222,14 @@ mod trial {
             let after = last.saturating_duration_since(pressed);
             totals.last_effect = totals.last_effect.max(after);
             totals.late += usize::from(after > LIMIT);
+        }
+        // When a key was really let go: the first release after its last press.
+        for key in [F23, F24] {
+            let ours = seen.iter().rev().filter(|event| event.1 == key);
+            if let Some(release) = ours.take_while(|event| !event.2).last() {
+                let after = release.0.saturating_duration_since(pressed);
+                totals.last_release = totals.last_release.max(after);
+            }
         }
         for key in [F23, F24] {
             let last_was_press = seen.iter().rev().find(|e| e.1 == key).is_some_and(|e| e.2);

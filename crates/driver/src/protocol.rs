@@ -39,6 +39,8 @@ pub enum Outcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply {
+    /// It has started, and listens for permission and stops.
+    Ready,
     Finished {
         id: u32,
         outcome: Outcome,
@@ -125,6 +127,7 @@ impl Reply {
     pub fn write_to(self, to: &mut impl Write) -> io::Result<()> {
         let (kind, id) = match self {
             Self::Stopped => (0, 0),
+            Self::Ready => (4, 0),
             Self::Finished { id, outcome } => match outcome {
                 Outcome::Sent => (1, id),
                 Outcome::NotAllowed => (2, id),
@@ -145,6 +148,7 @@ impl Reply {
             1 => Outcome::Sent,
             2 => Outcome::NotAllowed,
             3 => Outcome::Refused,
+            4 => return Ok(Self::Ready),
             _ => return Err(bad("unknown reply")),
         };
         Ok(Self::Finished { id, outcome })

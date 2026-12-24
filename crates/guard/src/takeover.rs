@@ -69,6 +69,7 @@ pub struct Detector {
     device_moves: Track,
     injected_moves: Track,
     expected: VecDeque<(Millis, Kind)>,
+    recognised: usize,
     taken_over: Option<Rule>,
 }
 
@@ -84,6 +85,7 @@ impl Detector {
             device_moves: Track::default(),
             injected_moves: Track::default(),
             expected: VecDeque::new(),
+            recognised: 0,
             taken_over: None,
         }
     }
@@ -96,6 +98,18 @@ impl Detector {
     pub fn expect(&mut self, now: Millis, kind: Kind) {
         self.forget_old_announcements(now);
         self.expected.push_back((now, kind));
+    }
+
+    /// Call this when announced events weren't sent after all, so that they
+    /// can't excuse anything else.
+    pub fn forget_announcements(&mut self) {
+        self.expected.clear();
+    }
+
+    /// How many announced events have come past so far. If this stays behind,
+    /// we aren't seeing all input, and wouldn't notice a person either.
+    pub fn recognised(&self) -> usize {
+        self.recognised
     }
 
     fn forget_old_announcements(&mut self, now: Millis) {
@@ -113,6 +127,7 @@ impl Detector {
         let announced = self.expected.iter().position(|&(_, k)| k == event.kind);
         if let Some(index) = announced {
             self.expected.remove(index);
+            self.recognised += 1;
         }
         event.source == Source::Ours || announced.is_some()
     }

@@ -46,6 +46,9 @@ jobs:
           cargo build --locked --workspace --bins --examples
           ./target/debug/examples/stop_trial.exe 200
           ./target/debug/examples/stop_trial.exe 50 key
+      - name: Stop when a person takes over, and only then
+        if: runner.os == 'Windows'
+        run: ./target/debug/examples/takeover_trial.exe 20
 
   dependencies:
     name: Licences and known vulnerabilities

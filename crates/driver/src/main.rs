@@ -64,6 +64,9 @@ mod host {
         let watched = Arc::clone(&permission);
         thread::spawn(move || watch_control(control, &watched));
 
+        if reply(Reply::Ready).is_err() {
+            return ExitCode::FAILURE;
+        }
         let mut requests = io::stdin().lock();
         // Any error means Zipsay is gone or something is badly wrong, so leave.
         while let Ok(Request { id, batch }) = Request::read_from(&mut requests) {

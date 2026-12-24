@@ -4,9 +4,9 @@ use std::io::{self, PipeWriter};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,11 +23,18 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 use zipsay_driver::batch::Batch;
 use zipsay_driver::input;
 use zipsay_driver::protocol::{Control, Outcome, Reply, Request};
+use zipsay_guard::Rule;
 
+use crate::lock;
+
+/// Windows may check a program it hasn't seen before, which can take a while.
+const READY_WITHIN: Duration = Duration::from_secs(15);
 /// How long the driver gets to answer a stop before it is killed.
-const ANSWER_WITHIN: Duration = Duration::from_millis(60);
-/// How long to wait for the process to disappear after that.
-const GONE_WITHIN: Duration = Duration::from_millis(40);
+const ANSWER_WITHIN: Duration = Duration::from_millis(40);
+/// A killed process is usually gone within a few milliseconds.
+const USUALLY_GONE_WITHIN: Duration = Duration::from_millis(20);
+/// A busy computer has been seen to need almost a second.
+const GONE_WITHIN: Duration = Duration::from_secs(2);
 /// A batch takes well under a millisecond, so this means something is stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(2);
 
@@ -47,6 +54,27 @@ pub struct StopReport {
     /// The process is really gone. If not, tell the user.
     pub gone: bool,
     pub took: Duration,
+}
+
+/// Why Zipsay stopped acting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The person pressed the stop key.
+    StopKey,
+    /// The person used the mouse or keyboard.
+    Person(Rule),
+    /// We could no longer see what the person does.
+    Blind,
+    /// The driver stopped working.
+    DriverGone,
+    /// Zipsay is closing.
+    Closing,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Ended {
+    pub why: Why,
+    pub report: StopReport,
 }
 
 /// Used for one batch at a time.
@@ -69,13 +97,9 @@ pub struct Session {
     _job: OwnedHandle,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Session {
-    /// Starts the driver at `program`, which should be a full path. It can't do
-    /// anything until [`Session::renew`] is called.
+    /// Starts the driver at `program`, which should be a full path, and waits
+    /// until it is ready. It can't do anything until [`Session::renew`] is called.
     pub fn start(program: &Path, tag: usize) -> io::Result<Self> {
         // Only one driver may start at a time, so that none of them picks up a
         // pipe meant for another.
@@ -127,15 +151,22 @@ impl Session {
         };
         let (finished_in, finished) = mpsc::channel();
         let (stopped_in, stopped) = mpsc::channel();
+        let (ready_in, ready) = mpsc::channel();
         thread::spawn(move || {
             // Ends when the driver does, which also tells anyone waiting.
             while let Ok(reply) = Reply::read_from(&mut replies) {
                 let _ = match reply {
                     Reply::Finished { id, outcome } => finished_in.send((id, outcome)).is_ok(),
                     Reply::Stopped => stopped_in.send(()).is_ok(),
+                    Reply::Ready => ready_in.send(()).is_ok(),
                 };
             }
         });
+        // Otherwise its slow start would use up its first permission.
+        if ready.recv_timeout(READY_WITHIN).is_err() {
+            let _ = child.kill();
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         Ok(Self {
             child: Mutex::new(child),
             control: Mutex::new(control),
@@ -201,23 +232,38 @@ impl Session {
             // It may have ended by itself already, which is just as good.
             let _ = child.kill();
         }
-        // SAFETY: the handle is open for as long as `child` exists.
-        let waited = unsafe {
-            WaitForSingleObject(
-                HANDLE(child.as_raw_handle()),
-                GONE_WITHIN.as_millis() as u32,
-            )
+        let gone_within = |time: Duration| {
+            // SAFETY: the handle is open for as long as `child` exists.
+            let waited = unsafe {
+                WaitForSingleObject(HANDLE(child.as_raw_handle()), time.as_millis() as u32)
+            };
+            waited == WAIT_OBJECT_0
         };
-        if !answered {
-            // Killing a program doesn't release its keys, so we do it.
-            let keys = std::mem::take(&mut *lock(&self.in_flight));
-            let _ = input::release(&keys, self.tag);
+        // Killing a program doesn't release its keys, so we do it.
+        let release_keys = || {
+            if !answered {
+                let _ = input::release(&lock(&self.in_flight), self.tag);
+            }
+        };
+        let mut gone = gone_within(USUALLY_GONE_WITHIN);
+        release_keys();
+        if !gone {
+            gone = gone_within(GONE_WITHIN);
+            // Its last key press may have come after our first release.
+            release_keys();
         }
         Some(StopReport {
             answered,
-            gone: waited == WAIT_OBJECT_0,
+            gone,
             took: started.elapsed(),
         })
+    }
+
+    /// Stops the driver and passes on why, unless something else was first.
+    pub(crate) fn end(&self, why: Why, tell: &Sender<Ended>) {
+        if let Some(report) = self.stop() {
+            let _ = tell.send(Ended { why, report });
+        }
     }
 
     /// The driver's process ID.

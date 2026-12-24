@@ -1,16 +1,16 @@
-//! Checks the limits on a real driver. Only the last test sends a key (F24).
+//! Checks the limits on a real driver. The only key it sends is F24.
 #![cfg(windows)]
 
 #[path = "support/freeze.rs"]
 mod freeze;
 
 use std::sync::Arc;
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use zipsay::session::{RunError, Session};
-use zipsay::supervisor::{StopKey, watch};
+use zipsay::supervisor::{StopKey, Supervisor};
 use zipsay_driver::batch::{Batch, Input};
 use zipsay_driver::protocol::{LEASE, Outcome};
 
@@ -31,6 +31,13 @@ fn start() -> Session {
 
 fn press_f24() -> Batch {
     Batch::new(vec![Input::KeyDown(F24), Input::KeyUp(F24)]).expect("it is balanced")
+}
+
+fn wait_for_permission(session: &Session) {
+    let started = Instant::now();
+    while session.run(press_f24()) != Ok(Outcome::Sent) {
+        assert!(started.elapsed() < LEASE, "it never got permission");
+    }
 }
 
 #[test]
@@ -65,25 +72,31 @@ fn a_hung_driver_never_blocks_the_stop_key_thread() {
 }
 
 #[test]
-fn stopping_another_way_gives_the_stop_key_back() {
+fn the_stop_key_keeps_working_for_the_next_driver() {
+    let supervisor = Supervisor::start(StopKey::default()).expect("the key is free");
+    assert!(Supervisor::start(StopKey::default()).is_err());
     for _ in 0..3 {
         let session = Arc::new(start());
-        let report = watch(Arc::clone(&session), StopKey::default()).expect("the key is free");
+        let (ended_in, ended) = channel();
+        supervisor.guard(Arc::clone(&session), ended_in);
+        wait_for_permission(&session);
+        // Not by the stop key, so the supervisor has nothing to report.
         session.stop().expect("nobody else stopped it");
-        // The watching thread ends without a report of its own.
-        let ended = report.recv_timeout(Duration::from_secs(1));
-        assert!(matches!(ended, Err(RecvTimeoutError::Disconnected)));
+        let told = ended.recv_timeout(Duration::from_secs(1));
+        assert!(matches!(told, Err(RecvTimeoutError::Disconnected)));
     }
+    let last = Arc::new(start());
+    supervisor.guard(Arc::clone(&last), channel().0);
+    drop(supervisor);
+    assert!(last.stop().is_none(), "closing should stop the driver");
+    Supervisor::start(StopKey::default()).expect("the key is free again");
 }
 
 #[test]
 fn permission_runs_out() {
     let session = start();
     session.renew().expect("it is running");
-    let started = Instant::now();
-    while session.run(press_f24()) != Ok(Outcome::Sent) {
-        assert!(started.elapsed() < LEASE, "it never got permission");
-    }
+    wait_for_permission(&session);
     sleep(LEASE + Duration::from_millis(50));
     assert_eq!(session.run(press_f24()), Ok(Outcome::NotAllowed));
 }

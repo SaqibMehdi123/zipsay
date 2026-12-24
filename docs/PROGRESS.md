@@ -25,14 +25,14 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - The rules that tell a person's input from Zipsay's own, with tests
 - The code that sends keyboard and mouse input, and a [probe](../crates/driver/examples/tag_probe.rs) that checks we can recognise it afterwards
 - The emergency stop, with a [trial](../crates/app/examples/stop_trial.rs) that stops a busy or frozen driver again and again
+- Stopping as soon as a person uses the mouse or keyboard, with a [trial](../crates/app/examples/takeover_trial.rs) that plays that person
 - Automatic checks on every change: formatting, tests on Windows, Mac and Linux, licences and known vulnerabilities
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Prototype: connecting the takeover rules to real input, so touching the mouse or keyboard also stops Zipsay
+- Prototype: the command bar and the approval window
 
 **Next**
-- Prototype: the command bar and the approval window
 - Prototype: reading large windows without slowing them down
 
 ## Decisions
@@ -88,12 +88,14 @@ We'll also stop if a small, signed Windows app publishes 90% or better on real a
 ### 12. Anything we didn't send counts as a person
 **Why:** similar apps stop by mistake because they confuse their own input with yours, or they ignore people using an on-screen keyboard or remote control. We tag what we send and treat everything else as you, apart from noise such as a jittery mouse. Some drivers are reported to remove the tag, so we also announce each event first, and one announcement excuses one identical event.
 **Tested:** all 1,200 tagged events came back intact on one Windows 11 laptop with an Alps touchpad driver. The scrolls were tiny ones, and other computers may behave differently.
+We also played a person scrolling, typing, moving the mouse, tapping Shift and pressing the stop key, 25 times each. Zipsay stopped every time, for the right reason. With nobody there, it kept going for the full 5 seconds.
+**If we can't see, we stop:** every key press and scroll we send has to come past our own input watcher. If one doesn't, a person's input might go unnoticed too, so the task ends.
 **Cost:** a few tools that rewrite key presses may pause Zipsay when they shouldn't. Very slow mouse movement isn't noticed either, so the stop key has to work on its own.
 
 ### 13. The part that clicks and types is a separate program
 **Why:** if it hangs, we can still end it. It only has permission for a quarter of a second at a time, and that permission comes from the same loop that listens for the stop key (Ctrl + Shift + Backspace). So if the listener hangs, the actions stop too. After a stop, that program is never used again. A new one takes over.
-**Tested:** 1,100 stops in a row on one Windows 11 laptop, 100 of them with the real stop key. In half of them the program was frozen first. Nothing was pressed later than 76 ms after a stop, and no key stayed down. The slowest stop took 142 ms to finish completely.
-**Not tested yet:** pressing the stop key while an app with administrator rights is in front, and a computer under heavy load.
+**Tested:** 1,000 stops in a row on one Windows 11 laptop, half of them with the program frozen first. Nothing was pressed later than 57 ms after a stop, and every key was let go within 127 ms. The slowest stop took 155 ms to finish completely. Shorter runs with the real stop key, and with half the processor kept busy, passed too.
+**Not tested yet:** pressing the stop key while an app with administrator rights is in front, and other computers.
 **Cost:** two programs to keep in step, and a short wait to start a new one.
 
 ## Still open

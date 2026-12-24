@@ -350,3 +350,25 @@ fn debug_output_never_shows_which_key() {
     assert!(shown.contains("hidden"));
     assert!(!shown.contains("65") && !shown.contains("41"));
 }
+
+#[test]
+fn counts_only_announced_events_that_came_past() {
+    let mut d = detector();
+    d.expect(0, Kind::KeyDown(A));
+    d.expect(0, Kind::KeyUp(A));
+    assert_eq!(d.recognised(), 0);
+    d.observe(event(1, Source::Ours, Kind::KeyDown(A)));
+    assert_eq!(d.recognised(), 1);
+    // Too late to be the one we announced.
+    d.observe(event(1_000, Source::Ours, Kind::KeyUp(A)));
+    assert_eq!(d.recognised(), 1);
+}
+
+#[test]
+fn a_cancelled_announcement_excuses_nothing() {
+    let mut d = detector();
+    d.expect(0, Kind::KeyDown(A));
+    d.forget_announcements();
+    let state = d.observe(event(1, Source::Injected, Kind::KeyDown(A)));
+    assert_eq!(state, State::TakenOver(Rule::Key));
+}

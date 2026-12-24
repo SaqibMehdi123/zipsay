@@ -56,6 +56,7 @@ fn messages_arrive_as_they_were_sent() {
         outcome,
     };
     for reply in [
+        Reply::Ready,
         Reply::Stopped,
         finished(Outcome::Sent),
         finished(Outcome::NotAllowed),
