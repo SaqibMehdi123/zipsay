@@ -1,0 +1,9 @@
+# Keeps builds small enough for a laptop with 8 GB of memory.
+[build]
+jobs = 2
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
