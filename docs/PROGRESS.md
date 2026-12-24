@@ -1,13 +1,13 @@
 # Progress
 
-Last updated: 25 December 2026. Current phase: **0, research and plan**. There is no app yet.
+Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no app yet.
 
 ## Where we are
 
 | Phase | Status |
 |---|---|
-| 0. Research and plan | In progress |
-| 1. Prototypes | Not started |
+| 0. Research and plan | Done, apart from the open questions below |
+| 1. Prototypes | In progress |
 | 2. Seeing and acting | Not started |
 | 3. Safety and stopping | Not started |
 | 4. Built-in commands | Not started |
@@ -21,16 +21,17 @@ Last updated: 25 December 2026. Current phase: **0, research and plan**. There i
 - Name, repository and licence (first called Sayglide, renamed because a similar project had nearly the same name)
 - Research into Skydive, similar apps, AI models, technology and security
 - Direction: small, Windows-first, reliability before features
+- Choice of technology
+- The rules that tell a person's input from Zipsay's own, with tests
+- Automatic checks on every change: formatting, tests on Windows, Mac and Linux, licences and known vulnerabilities
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Double-checking the research and correcting mistakes
-- Final choice of technology
-- Security design
+- Prototype: the emergency stop, and spotting when a person takes over
 
 **Next**
-- Prototypes that test the riskiest ideas
-- Automated checks on every change
+- Prototype: the command bar and the approval window
+- Prototype: reading large windows without slowing them down
 
 ## Decisions
 
@@ -78,11 +79,18 @@ We'll also stop if a small, signed Windows app publishes 90% or better on real a
 **Why:** built-in commands work straight away. For bigger tasks with no key and no payment card, we plan to suggest Cloudflare's free tier, because it says it doesn't train on what you send. Free Gemini will be a choice with a clear warning, and hidden where Google doesn't allow it.
 **Cost:** only a few larger tasks a day. We still have to test its speed and sign-up.
 
+### 11. Rust and Windows' own controls
+**Why:** none of the 20 tasks needs a chat window, so we don't need a built-in web browser to draw one. Windows' own text boxes also work with screen readers and other languages from the start.
+**Cost:** plainer screens and more work by hand. If the prototype disappoints, we'll use Tauri for the settings and history screens.
+
+### 12. Anything we didn't send counts as a person
+**Why:** similar apps stop by mistake because they confuse their own input with yours, or they ignore people using an on-screen keyboard or remote control. We tag what we send and treat everything else as you, apart from noise such as a jittery mouse.
+**Cost:** a few tools that rewrite key presses may pause Zipsay when they shouldn't. Very slow mouse movement isn't noticed either, so the stop key has to work on its own.
+
 ## Still open
 
 | Question | How we'll settle it |
 |---|---|
-| Rust with Tauri, or something simpler? | Review, then prototypes |
 | Our own screen control code, or an existing library? | We plan to write our own, then measure both on Windows |
 | How do we avoid Windows warnings on early versions? | Check which signing options are open to a new project |
 | How fast is it on an 8 GB laptop? | Measure it. Until then we publish no speed claims |
