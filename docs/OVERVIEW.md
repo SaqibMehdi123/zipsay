@@ -1,4 +1,4 @@
-# What Sayglide is, in plain words
+# What Zipsay is, in plain words
 
 ## The idea
 
@@ -6,11 +6,11 @@ You tell your computer what you want, by typing or talking, and it does the clic
 
 Other apps do this already. OpenAI has a paid one called Skydive, and there are plenty of free, open-source ones. Their users keep running into the same problems, though. The app thinks its own mouse movement was you, so it stops. It clicks the wrong spot. It says "done" when nothing happened.
 
-So Sayglide isn't trying to do everything. It's trying to be the one you can rely on:
+So Zipsay isn't trying to do everything. It's trying to be the one you can rely on:
 
 - **It does a short list of everyday things really well.** [Twenty to begin with](TASKS.md).
 - **It checks its own work.** If it isn't sure something worked, it says so.
-- **It shows its scores.** Test results will be public, good or bad.
+- **It shows its scores.** Test results will be public, good or bad, next to the scores of similar apps.
 - **It stays small.** A small download that sits quietly in the background.
 
 Windows comes first. Mac and Linux come once Windows works properly.
@@ -19,13 +19,13 @@ Windows comes first. Mac and Linux come once Windows works properly.
 
 This is the plan, not something you can do today.
 
-**Setting it up.** Sara downloads Sayglide and installs it like any other app. It asks how she'd like to run it. She can use the built-in commands without any AI, or connect a model. It tells her plainly where her screen content would go with each choice.
+**Setting it up.** Sara downloads Zipsay and installs it like any other app. It asks how she'd like to run it. She can use the built-in commands without any AI, or connect a model. It tells her plainly where her screen content would go with each choice.
 
 **The quick stuff.** She presses a shortcut and says "open my Downloads folder". It opens almost straight away, because simple commands like this never need an AI model.
 
-**Something bigger.** "Rename these three files by date and move them to Documents." Sayglide shows what it's about to do. She approves once. It gets on with it, highlights each thing it touches, and says when it's finished.
+**Something bigger.** "Rename these three files by date and move them to Documents." Zipsay shows what it's about to do. She approves once. It gets on with it, highlights each thing it touches, and says when it's finished.
 
-**Something risky.** "Reply to Ali and say I'll be late." Sayglide writes the draft, then waits. It won't send the message until she says yes, and it never treats silence as a yes.
+**Something risky.** "Reply to Ali and say I'll be late." Zipsay writes the draft, then waits. It won't send the message until she says yes, and it never treats silence as a yes.
 
 **Changing her mind.** She grabs the mouse, or presses the stop key, and it stops.
 
@@ -72,7 +72,7 @@ An app that controls your computer needs firm limits.
 
 - Risky things, such as sending, deleting or installing, wait for your yes.
 - Passwords and payments are always left to you.
-- The AI can't press Sayglide's own approval buttons or change its settings.
+- The AI can't press Zipsay's own approval buttons or change its settings.
 - Nothing you say or do is sent to us. We don't run a server.
 
 And one honest warning: a web page or email can contain hidden instructions meant to trick an AI. Nobody has fully solved that. We can limit the damage, but we can't promise it will never happen.

@@ -18,7 +18,7 @@ Last updated: 25 December 2026. Current phase: **0, research and plan**. There i
 | 9. Offline models, Mac, Linux | Later |
 
 **Done**
-- Name, repository and licence
+- Name, repository and licence (first called Sayglide, renamed because a similar project had nearly the same name)
 - Research into Skydive, similar apps, AI models, technology and security
 - Direction: small, Windows-first, reliability before features
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
@@ -62,12 +62,27 @@ Last updated: 25 December 2026. Current phase: **0, research and plan**. There i
 **Why:** anyone can use and change the code, and it includes patent protection.
 **Cost:** a longer licence text than MIT.
 
+### 8. Test similar apps the same way
+**Why:** a score means little on its own. We'll run the same 20 tasks on Zipsay and on similar apps, with the same computer and the same model wherever possible, and publish how we did it. The tests stay useful to everyone, even if our app doesn't take off.
+**Cost:** more testing work, and we have to be fair. Anyone can check the method and ask for a correction.
+
+### 9. Know when to stop
+**Why:** the world doesn't need another app that's no better than what exists. After the first Windows test version, we'll compare it with the current version of [Opensky](https://github.com/saadkamal/opensky). Zipsay carries on only if it either:
+- completes at least 10 percentage points more of the tasks, or
+- does just as well in half the time.
+
+We'll also stop if a small, signed Windows app publishes 90% or better on real apps before our test version is ready. In either case, we'll keep the tests going and send our fixes to Opensky.
+**Cost:** we might stop. It's better to decide that now than to argue about it later.
+
+### 10. Start without an account
+**Why:** built-in commands work straight away. For bigger tasks with no key and no payment card, we plan to suggest Cloudflare's free tier, because it says it doesn't train on what you send. Free Gemini will be a choice with a clear warning, and hidden where Google doesn't allow it.
+**Cost:** only a few larger tasks a day. We still have to test its speed and sign-up.
+
 ## Still open
 
 | Question | How we'll settle it |
 |---|---|
 | Rust with Tauri, or something simpler? | Review, then prototypes |
-| Our own screen control code, or an existing library? | Measure both on Windows |
+| Our own screen control code, or an existing library? | We plan to write our own, then measure both on Windows |
 | How do we avoid Windows warnings on early versions? | Check which signing options are open to a new project |
-| What should someone with no key and no card start with? | Compare free options and their terms |
 | How fast is it on an 8 GB laptop? | Measure it. Until then we publish no speed claims |

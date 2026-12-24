@@ -1,6 +1,6 @@
 # The first 20 tasks
 
-Sayglide starts small on purpose. These are the everyday jobs it has to do reliably before we add anything else.
+Zipsay starts small on purpose. These are the everyday jobs it has to do reliably before we add anything else.
 
 This is a first draft. If a task you do every day is missing, open an issue.
 
@@ -33,6 +33,7 @@ This is a first draft. If a task you do every day is missing, open an issue.
 - **By checking the outcome.** "The click was sent" is not a pass. We look at whether the thing actually happened.
 - **Three possible results:** done, failed or not sure. Saying "done" when it wasn't is the worst result, so we count it separately.
 - **Enough times to mean something.** Twenty clean runs in a row can still hide a failure rate of about 14%. To say a task works at least 95% of the time, we need about 60 clean runs in a row, or more runs if some fail.
+- **The same for everyone.** We'll run similar apps through the same tasks, on the same computer and with the same model wherever possible.
 - **In the open.** We'll publish the results, including the bad ones, with the computer, the app versions and the model used.
 
 There are no results yet, because there is no app yet.
