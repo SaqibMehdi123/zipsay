@@ -6,21 +6,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, VIRTUAL_KEY,
 };
 
-/// One thing to send.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Input {
-    KeyDown(u16),
-    KeyUp(u16),
-    /// Moves the pointer from where it is now.
-    MoveBy {
-        dx: i32,
-        dy: i32,
-    },
-    /// 120 is one notch. Positive scrolls up.
-    Wheel(i32),
-    /// 120 is one notch. Positive scrolls right.
-    SideWheel(i32),
-}
+use crate::batch::{Batch, Input};
 
 /// Windows accepted only some of the input, or none of it.
 ///
@@ -33,11 +19,28 @@ pub struct Rejected {
 }
 
 /// Sends everything as one batch. Windows doesn't let other input in between,
-/// so a shortcut sent this way can't be left half pressed.
-pub fn send(inputs: &[Input], tag: usize) -> Result<(), Rejected> {
-    if inputs.is_empty() {
+/// so a shortcut sent this way can't be left half pressed. If Windows takes only
+/// part of it, the keys are let go again.
+pub fn send(batch: &Batch, tag: usize) -> Result<(), Rejected> {
+    let result = send_raw(batch.inputs(), tag);
+    if result.is_err_and(|rejected| rejected.sent > 0) {
+        let keys: Vec<u16> = batch.keys().collect();
+        let _ = release(&keys, tag);
+    }
+    result
+}
+
+/// Lets go of keys that a killed driver may have left down. This is the only
+/// input Zipsay itself ever sends.
+pub fn release(keys: &[u16], tag: usize) -> Result<(), Rejected> {
+    let ups: Vec<Input> = keys.iter().map(|key| Input::KeyUp(*key)).collect();
+    if ups.is_empty() {
         return Ok(());
     }
+    send_raw(&ups, tag)
+}
+
+fn send_raw(inputs: &[Input], tag: usize) -> Result<(), Rejected> {
     let raw: Vec<INPUT> = inputs.iter().map(|input| to_raw(*input, tag)).collect();
     let size = size_of::<INPUT>() as i32;
     // SAFETY: `raw` holds fully set up INPUT values, and `size` is the real size of one.

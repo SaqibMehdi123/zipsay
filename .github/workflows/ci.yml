@@ -39,6 +39,13 @@ jobs:
       - name: Check that our own input keeps its tag
         if: runner.os == 'Windows'
         run: cargo run --locked -p zipsay-driver --example tag_probe
+      - name: Stop a busy or frozen driver many times
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --locked --workspace --bins --examples
+          ./target/debug/examples/stop_trial.exe 200
+          ./target/debug/examples/stop_trial.exe 50 key
 
   dependencies:
     name: Licences and known vulnerabilities

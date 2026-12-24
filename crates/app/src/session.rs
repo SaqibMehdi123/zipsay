@@ -1,0 +1,254 @@
+//! One running driver, and the way to stop it.
+
+use std::io::{self, PipeWriter};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{
+    HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
+use windows::Win32::System::Pipes::{PIPE_NOWAIT, SetNamedPipeHandleState};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use zipsay_driver::batch::Batch;
+use zipsay_driver::input;
+use zipsay_driver::protocol::{Control, Outcome, Reply, Request};
+
+/// How long the driver gets to answer a stop before it is killed.
+const ANSWER_WITHIN: Duration = Duration::from_millis(60);
+/// How long to wait for the process to disappear after that.
+const GONE_WITHIN: Duration = Duration::from_millis(40);
+/// A batch takes well under a millisecond, so this means something is stuck.
+const STUCK_AFTER: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunError {
+    /// The driver was stopped, so nothing more will happen.
+    Stopped,
+    /// The driver isn't answering and should be stopped.
+    Stuck,
+}
+
+/// What happened during a stop.
+#[derive(Debug, Clone, Copy)]
+pub struct StopReport {
+    /// The driver confirmed that it had finished. Otherwise it was killed.
+    pub answered: bool,
+    /// The process is really gone. If not, tell the user.
+    pub gone: bool,
+    pub took: Duration,
+}
+
+/// Used for one batch at a time.
+struct Lane {
+    requests: ChildStdin,
+    finished: Receiver<(u32, Outcome)>,
+    next_id: u32,
+}
+
+pub struct Session {
+    child: Mutex<Child>,
+    control: Mutex<PipeWriter>,
+    lane: Mutex<Lane>,
+    stopped: Mutex<Receiver<()>>,
+    /// Keys in the batch being sent, written down *before* it is sent.
+    in_flight: Mutex<Vec<u16>>,
+    stopping: AtomicBool,
+    tag: usize,
+    /// Ends the driver if Zipsay itself dies.
+    _job: OwnedHandle,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Session {
+    /// Starts the driver at `program`, which should be a full path. It can't do
+    /// anything until [`Session::renew`] is called.
+    pub fn start(program: &Path, tag: usize) -> io::Result<Self> {
+        // Only one driver may start at a time, so that none of them picks up a
+        // pipe meant for another.
+        static STARTING: Mutex<()> = Mutex::new(());
+        let starting = lock(&STARTING);
+
+        let job = new_job()?;
+        let (theirs, control) = io::pipe()?;
+        // Never wait for a driver that has stopped reading. Otherwise a hung
+        // driver would also hang the thread that listens for the stop key.
+        // SAFETY: the handle is open for as long as `control` exists.
+        unsafe {
+            SetNamedPipeHandleState(
+                HANDLE(control.as_raw_handle()),
+                Some(&PIPE_NOWAIT),
+                None,
+                None,
+            )
+        }?;
+        // SAFETY: the handle is open for as long as `theirs` exists.
+        unsafe {
+            SetHandleInformation(
+                HANDLE(theirs.as_raw_handle()),
+                HANDLE_FLAG_INHERIT.0,
+                HANDLE_FLAG_INHERIT,
+            )
+        }?;
+        let mut child = Command::new(program)
+            .arg((theirs.as_raw_handle() as usize).to_string())
+            .arg(tag.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        drop(theirs);
+        drop(starting);
+
+        // SAFETY: both handles are open, and the child was started just above.
+        let assigned = unsafe {
+            AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
+        };
+        if let Err(error) = assigned {
+            let _ = child.kill();
+            return Err(error.into());
+        }
+
+        let (Some(requests), Some(mut replies)) = (child.stdin.take(), child.stdout.take()) else {
+            unreachable!("both were asked for above");
+        };
+        let (finished_in, finished) = mpsc::channel();
+        let (stopped_in, stopped) = mpsc::channel();
+        thread::spawn(move || {
+            // Ends when the driver does, which also tells anyone waiting.
+            while let Ok(reply) = Reply::read_from(&mut replies) {
+                let _ = match reply {
+                    Reply::Finished { id, outcome } => finished_in.send((id, outcome)).is_ok(),
+                    Reply::Stopped => stopped_in.send(()).is_ok(),
+                };
+            }
+        });
+        Ok(Self {
+            child: Mutex::new(child),
+            control: Mutex::new(control),
+            lane: Mutex::new(Lane {
+                requests,
+                finished,
+                next_id: 0,
+            }),
+            stopped: Mutex::new(stopped),
+            in_flight: Mutex::new(Vec::new()),
+            stopping: AtomicBool::new(false),
+            tag,
+            _job: job,
+        })
+    }
+
+    /// Lets the driver act for another quarter of a second. Only the thread
+    /// that handles the stop key should call this, so that if it hangs, the
+    /// driver runs out of permission. Fails if the driver is stopped, gone or
+    /// no longer reading.
+    pub fn renew(&self) -> io::Result<()> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Control::Renew.write_to(&mut *lock(&self.control))
+    }
+
+    /// Sends a batch and waits until the driver has dealt with it.
+    pub fn run(&self, batch: Batch) -> Result<Outcome, RunError> {
+        let mut lane = lock(&self.lane);
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(RunError::Stopped);
+        }
+        let id = lane.next_id;
+        lane.next_id = id.wrapping_add(1);
+        *lock(&self.in_flight) = batch.keys().collect();
+        let request = Request { id, batch };
+        if request.write_to(&mut lane.requests).is_err() {
+            return Err(RunError::Stopped);
+        }
+        match lane.finished.recv_timeout(STUCK_AFTER) {
+            Ok((answered, outcome)) if answered == id => {
+                lock(&self.in_flight).clear();
+                Ok(outcome)
+            }
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => Err(RunError::Stuck),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(RunError::Stopped),
+        }
+    }
+
+    /// Stops the driver for good. Safe to call from any thread, at any moment.
+    /// Returns `None` if it was already being stopped.
+    pub fn stop(&self) -> Option<StopReport> {
+        let started = Instant::now();
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let asked = Control::Stop.write_to(&mut *lock(&self.control)).is_ok();
+        let answered = asked && lock(&self.stopped).recv_timeout(ANSWER_WITHIN).is_ok();
+
+        let mut child = lock(&self.child);
+        if !answered {
+            // It may have ended by itself already, which is just as good.
+            let _ = child.kill();
+        }
+        // SAFETY: the handle is open for as long as `child` exists.
+        let waited = unsafe {
+            WaitForSingleObject(
+                HANDLE(child.as_raw_handle()),
+                GONE_WITHIN.as_millis() as u32,
+            )
+        };
+        if !answered {
+            // Killing a program doesn't release its keys, so we do it.
+            let keys = std::mem::take(&mut *lock(&self.in_flight));
+            let _ = input::release(&keys, self.tag);
+        }
+        Some(StopReport {
+            answered,
+            gone: waited == WAIT_OBJECT_0,
+            took: started.elapsed(),
+        })
+    }
+
+    /// The driver's process ID.
+    pub fn process_id(&self) -> u32 {
+        lock(&self.child).id()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A job that ends the driver when Zipsay goes away. Apps the driver opens stay
+/// out of it, or closing Zipsay would close them too.
+fn new_job() -> io::Result<OwnedHandle> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    // SAFETY: the new handle has no other owner, and `limits` is the right type
+    // and size for the kind of information being set.
+    unsafe {
+        let job = CreateJobObjectW(None, None)?;
+        let owned = OwnedHandle::from_raw_handle(job.0);
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )?;
+        Ok(owned)
+    }
+}

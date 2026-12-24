@@ -168,6 +168,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zipsay"
+version = "0.0.1"
+dependencies = [
+ "windows",
+ "zipsay-driver",
+]
+
+[[package]]
 name = "zipsay-driver"
 version = "0.0.1"
 dependencies = [

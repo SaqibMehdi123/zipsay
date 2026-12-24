@@ -28,7 +28,8 @@ mod probe {
         MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
         WH_MOUSE_LL, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
     };
-    use zipsay_driver::input::{Input, send};
+    use zipsay_driver::batch::{Batch, Input};
+    use zipsay_driver::input::send;
 
     const TAG: usize = 0x5A49_5053;
     const ROUNDS: usize = 150;
@@ -37,6 +38,10 @@ mod probe {
 
     /// For each kind of event: tagged, injected without our tag, not injected.
     static SEEN: Mutex<[[usize; 3]; 5]> = Mutex::new([[0; 3]; 5]);
+
+    fn sent(inputs: Vec<Input>) -> bool {
+        Batch::new(inputs).is_ok_and(|batch| send(&batch, TAG).is_ok())
+    }
 
     fn count(kind: usize, injected: bool, extra: usize) {
         let column = match (injected, extra == TAG) {
@@ -93,12 +98,12 @@ mod probe {
                         Input::Wheel(sign),
                         Input::SideWheel(sign),
                     ] {
-                        failed += usize::from(send(&[input], TAG).is_err());
+                        failed += usize::from(!sent(vec![input]));
                         thread::sleep(Duration::from_millis(4));
                     }
                 }
-                let press = [Input::KeyDown(F24), Input::KeyUp(F24)];
-                failed += usize::from(send(&press, TAG).is_err());
+                let press = vec![Input::KeyDown(F24), Input::KeyUp(F24)];
+                failed += usize::from(!sent(press));
             }
             thread::sleep(Duration::from_millis(500));
             // SAFETY: only posts a message to a thread that is still running.
