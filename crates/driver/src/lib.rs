@@ -6,6 +6,8 @@ pub mod batch;
 pub mod protocol;
 
 #[cfg(windows)]
+pub mod act;
+#[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
 pub mod see;

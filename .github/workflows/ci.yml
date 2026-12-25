@@ -61,6 +61,9 @@ jobs:
       - name: Read a window that has no end without freezing it
         if: runner.os == 'Windows'
         run: ./target/debug/examples/see_trial.exe
+      - name: Press, fill in and scroll, and notice when it didn't work
+        if: runner.os == 'Windows'
+        run: ./target/debug/examples/act_trial.exe
 
   dependencies:
     name: Licences and known vulnerabilities

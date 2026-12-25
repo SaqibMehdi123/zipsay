@@ -76,12 +76,44 @@ impl fmt::Debug for Element {
     }
 }
 
-#[derive(Debug)]
 pub struct View {
     pub elements: Vec<Element>,
+    /// The same things, for acting on them.
+    pub(crate) handles: Vec<IUIAutomationElement>,
+    pub(crate) window: HWND,
     /// False when a limit was reached, so there may be more.
     pub complete: bool,
     pub took: Duration,
+}
+
+impl View {
+    /// The place of the outermost one.
+    pub(crate) fn top(&self) -> usize {
+        let top = self.elements.iter().position(|e| e.parent.is_none());
+        top.unwrap_or_default()
+    }
+
+    /// Whether something else is there now. If one of them was cut off, only the
+    /// part that both have counts. Both must have begun in the same place.
+    pub fn differs_from(&self, other: &View) -> bool {
+        let both_whole = self.complete && other.complete;
+        if both_whole && self.elements.len() != other.elements.len() {
+            return true;
+        }
+        let looks = |e: &Element| (e.kind, e.name.clone(), e.enabled);
+        let mut pairs = self.elements.iter().zip(&other.elements);
+        pairs.any(|(one, two)| looks(one) != looks(two))
+    }
+}
+
+impl fmt::Debug for View {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("View")
+            .field("elements", &self.elements)
+            .field("complete", &self.complete)
+            .field("took", &self.took)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,9 +130,9 @@ pub enum CannotLook {
 
 /// Keep one of these, because starting it takes a while.
 pub struct Eyes {
-    automation: IUIAutomation,
-    walker: IUIAutomationTreeWalker,
-    wanted: IUIAutomationCacheRequest,
+    pub(crate) automation: IUIAutomation,
+    pub(crate) walker: IUIAutomationTreeWalker,
+    pub(crate) wanted: IUIAutomationCacheRequest,
 }
 
 impl Eyes {
@@ -155,6 +187,8 @@ impl Eyes {
             started,
             view: View {
                 elements: Vec::new(),
+                handles: Vec::new(),
+                window,
                 complete: true,
                 took: Duration::ZERO,
             },
@@ -217,6 +251,7 @@ impl<S: Fn() -> bool> Look<'_, S> {
 
     fn add(&mut self, element: &IUIAutomationElement, parent: Option<usize>) -> usize {
         self.view.elements.push(describe(element, parent));
+        self.view.handles.push(element.clone());
         self.view.elements.len() - 1
     }
 
@@ -379,7 +414,7 @@ fn is_in_sight(element: &IUIAutomationElement) -> bool {
     !unsafe { element.CachedIsOffscreen() }.is_ok_and(|away| away.as_bool())
 }
 
-fn describe(element: &IUIAutomationElement, parent: Option<usize>) -> Element {
+pub(crate) fn describe(element: &IUIAutomationElement, parent: Option<usize>) -> Element {
     // SAFETY: reads what was already fetched, so nothing here can wait.
     unsafe {
         let secret = element.CachedIsPassword().is_ok_and(|yes| yes.as_bool());
