@@ -4,18 +4,22 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Accessibility::{
     ExpandCollapseState_Collapsed, ExpandCollapseState_LeafNode, IUIAutomationElement,
     IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationScrollPattern,
     IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     ScrollAmount, ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
-    UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId,
-    UIA_InvokePatternId, UIA_PATTERN_ID, UIA_ScrollPatternId, UIA_SelectionItemPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_CONTROLTYPE_ID, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId,
+    UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_TIMEOUT, UIA_EditControlTypeId,
+    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_PATTERN_ID, UIA_ScrollPatternId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-use windows::core::{BSTR, Error, Interface};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumThreadWindows, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+};
+use windows::core::{BOOL, BSTR, Error, Interface};
 
 use crate::see::{CannotLook, Eyes, From, Limits, View, describe, is_healthy};
 
@@ -118,6 +122,39 @@ fn proof(seen: bool) -> Proof {
     if seen { Proof::Seen } else { Proof::Nothing }
 }
 
+unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
+    // SAFETY: `list` is the Vec that `windows_beside` passed in.
+    unsafe {
+        if IsWindowVisible(window).as_bool() {
+            (*(list.0 as *mut Vec<usize>)).push(window.0 as usize);
+        }
+    }
+    true.into()
+}
+
+/// The visible windows that the same part of the app has open, in a fixed order.
+fn windows_beside(window: HWND) -> Vec<usize> {
+    let mut list: Vec<usize> = Vec::new();
+    // SAFETY: the callback matches, and the list outlives the call.
+    unsafe {
+        let thread = GetWindowThreadProcessId(window, None);
+        let _ = EnumThreadWindows(thread, Some(collect), LPARAM(&raw mut list as isize));
+    }
+    list.sort_unstable();
+    list
+}
+
+/// Only real text boxes. A cell in Excel takes the text and even gives it back
+/// when asked, but never puts it in the sheet.
+fn keeps_its_word(kind: UIA_CONTROLTYPE_ID) -> bool {
+    [
+        UIA_ComboBoxControlTypeId,
+        UIA_DocumentControlTypeId,
+        UIA_EditControlTypeId,
+    ]
+    .contains(&kind)
+}
+
 /// Apps disagree about how a line ends.
 fn plain_lines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
@@ -182,10 +219,15 @@ impl Eyes {
             }
             if let Some(button) = ability::<IUIAutomationInvokePattern>(&it, UIA_InvokePatternId) {
                 let in_front = GetForegroundWindow();
+                let windows = windows_beside(view.window);
                 unless_busy(button.Invoke())?;
                 return self.look_for_change(view, which, &stopped, || {
                     // A dialog switches off the window behind it.
                     if !IsWindowEnabled(view.window).as_bool() {
+                        return true;
+                    }
+                    // Many menus are small windows that never come to the front.
+                    if windows_beside(view.window) != windows {
                         return true;
                     }
                     // Pressing it can bring its own window to the front. That
@@ -250,7 +292,7 @@ impl Eyes {
         Ok(Proof::Nothing)
     }
 
-    /// Replaces everything in a text box.
+    /// Replaces everything in a text box. It doesn't press Enter.
     pub fn set_text(
         &self,
         view: &View,
@@ -259,6 +301,9 @@ impl Eyes {
         stopped: impl Fn() -> bool,
     ) -> Result<Proof, CannotAct> {
         let it = self.still_the_same(view, which, &stopped)?;
+        if !keeps_its_word(view.elements[which].kind) {
+            return Err(CannotAct::Unsupported);
+        }
         let value: IUIAutomationValuePattern =
             ability(&it, UIA_ValuePatternId).ok_or(CannotAct::Unsupported)?;
         // SAFETY: plain calls on objects that Windows gave us.

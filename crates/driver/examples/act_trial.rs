@@ -38,21 +38,25 @@ mod id {
     pub const RESULT: i32 = 113;
     pub const CHOICE: i32 = 114;
     pub const BLOCKING: i32 = 115;
+    pub const CELL: i32 = 116;
+    pub const MENU: i32 = 117;
 }
 
 #[cfg(windows)]
 mod app {
-    use std::cell::Cell;
+    use std::cell;
+    use std::sync::Mutex;
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
-        IRawElementProviderSimple_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
-        ProviderOptions_UseComThreading, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
-        UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UiaHostProviderFromHwnd,
-        UiaReturnRawElementProvider, UiaRootObjectId,
+        IRawElementProviderSimple_Impl, IValueProvider, IValueProvider_Impl, ProviderOptions,
+        ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
+        UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
+        UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_ValuePatternId,
+        UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
@@ -60,10 +64,10 @@ mod app {
         GetDlgItem, GetMessageW, GetWindowTextLengthW, HMENU, KillTimer, LB_ADDSTRING, MB_OK, MSG,
         MessageBoxW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SendMessageW, SetTimer,
         SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-        WM_DESTROY, WM_GETOBJECT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_DISABLED, WS_OVERLAPPEDWINDOW,
-        WS_VISIBLE, WS_VSCROLL,
+        WM_DESTROY, WM_GETOBJECT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE,
+        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
     };
-    use windows::core::{Error, HSTRING, IUnknown, PCWSTR, Result, implement, w};
+    use windows::core::{BOOL, BSTR, Error, HSTRING, IUnknown, PCWSTR, Result, implement, w};
 
     use super::id;
 
@@ -73,7 +77,7 @@ mod app {
     const FORGOTTEN: usize = 2;
 
     thread_local! {
-        static PRESSED: Cell<u32> = const { Cell::new(0) };
+        static PRESSED: cell::Cell<u32> = const { cell::Cell::new(0) };
     }
 
     fn count_a_press(window: HWND) {
@@ -105,6 +109,23 @@ mod app {
                         }
                         id::DIALOG if what == 0 => {
                             MessageBoxW(Some(window), w!("Sure?"), DIALOG_TITLE, MB_OK);
+                        }
+                        // Opens a window of its own that never comes to the front.
+                        id::MENU if what == 0 => {
+                            let _ = CreateWindowExW(
+                                WS_EX_NOACTIVATE,
+                                w!("STATIC"),
+                                w!("Menu"),
+                                WS_POPUP | WS_VISIBLE,
+                                0,
+                                0,
+                                60,
+                                40,
+                                None,
+                                None,
+                                None,
+                                None,
+                            );
                         }
                         // Throws away whatever is put into it.
                         id::STUBBORN if what == EN_CHANGE => {
@@ -182,6 +203,78 @@ mod app {
         }
     }
 
+    /// Like a cell in Excel: it takes a text and gives it back when asked, but
+    /// doesn't use it.
+    #[implement(IRawElementProviderSimple, IValueProvider)]
+    struct Cell(
+        /// A window handle, as a number that any thread may hold.
+        usize,
+    );
+
+    static CELL_TEXT: Mutex<String> = Mutex::new(String::new());
+
+    impl IRawElementProviderSimple_Impl for Cell_Impl {
+        fn ProviderOptions(&self) -> Result<ProviderOptions> {
+            Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+        }
+
+        fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+            if pattern == UIA_ValuePatternId {
+                Ok(IValueProvider::from(Cell(self.0)).into())
+            } else {
+                Err(Error::empty())
+            }
+        }
+
+        fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+            Ok(if property == UIA_ControlTypePropertyId {
+                VARIANT::from(UIA_DataItemControlTypeId.0)
+            } else {
+                VARIANT::default()
+            })
+        }
+
+        fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+            // SAFETY: the window belongs to this program.
+            unsafe { UiaHostProviderFromHwnd(HWND(self.0 as *mut _)) }
+        }
+    }
+
+    impl IValueProvider_Impl for Cell_Impl {
+        fn SetValue(&self, value: &PCWSTR) -> Result<()> {
+            // SAFETY: Windows gives us a text that ends properly.
+            let value = unsafe { value.to_string() }.unwrap_or_default();
+            *CELL_TEXT.lock().expect("nothing panics here") = value;
+            Ok(())
+        }
+
+        fn Value(&self) -> Result<BSTR> {
+            let text = CELL_TEXT.lock().expect("nothing panics here");
+            Ok(BSTR::from(text.as_str()))
+        }
+
+        fn IsReadOnly(&self) -> Result<BOOL> {
+            Ok(false.into())
+        }
+    }
+
+    unsafe extern "system" fn on_cell(
+        window: HWND,
+        message: u32,
+        first: WPARAM,
+        second: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: passes on exactly what Windows gave us.
+        unsafe {
+            if message == WM_GETOBJECT && second.0 as i32 == UiaRootObjectId {
+                let provider: IRawElementProviderSimple = Cell(window.0 as usize).into();
+                UiaReturnRawElementProvider(window, first, second, &provider)
+            } else {
+                DefWindowProcW(window, message, first, second)
+            }
+        }
+    }
+
     unsafe extern "system" fn on_blocking(
         window: HWND,
         message: u32,
@@ -205,6 +298,11 @@ mod app {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(on_cell),
+                lpszClassName: w!("ZipsayCell"),
+                ..Default::default()
+            });
+            RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(on_blocking),
                 lpszClassName: w!("ZipsayBlocking"),
                 ..Default::default()
@@ -222,7 +320,7 @@ mod app {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 420,
-                590,
+                650,
                 None,
                 None,
                 None,
@@ -254,9 +352,11 @@ mod app {
             add(button, w!("Late"), id::LATE, 0, 26);
             add(button, w!("Nothing"), id::NOTHING, 0, 26);
             add(button, w!("Dialog"), id::DIALOG, 0, 26);
+            add(button, w!("Menu"), id::MENU, 0, 26);
             add(button, w!("Grey"), id::GREY, WS_DISABLED.0 as i32, 26);
             add(button, w!("Tick"), id::TICK, BS_AUTOCHECKBOX, 26);
             add(w!("ZipsayBlocking"), w!("Blocking"), id::BLOCKING, 0, 26);
+            add(w!("ZipsayCell"), w!("Cell"), id::CELL, 0, 20);
             add(button, w!("Choice"), id::CHOICE, BS_AUTORADIOBUTTON, 26);
             // A label right before a box gives the box its name.
             let mut label = 200;
@@ -409,9 +509,10 @@ mod trial {
             // The label has the same name, so look for the box or document.
             const EDIT: i32 = 50004;
             const DOCUMENT: i32 = 50030;
+            const DATA_ITEM: i32 = 50029;
             let started = Instant::now();
             let view = self.look();
-            let place = Self::place(&view, name, &[EDIT, DOCUMENT]);
+            let place = Self::place(&view, name, &[EDIT, DOCUMENT, DATA_ITEM]);
             let result = self.eyes.set_text(&view, place, text, never);
             self.times.push(started.elapsed());
             result
@@ -470,12 +571,16 @@ mod trial {
             let changed = self.app.text(id::RESULT) != label;
             self.check("it was pressed", changed, true);
 
+            let menu = self.press("Menu");
+            self.check("a menu", menu, Ok(Proof::SomethingChanged));
             let nothing = self.press("Nothing");
             self.check("a dead button", nothing, Ok(Proof::Nothing));
             let grey = self.press("Grey");
             self.check("a grey button", grey, Err(CannotAct::Disabled));
             let stubborn = self.fill("Stubborn", "hello");
             self.check("a box that forgets", stubborn, Ok(Proof::Nothing));
+            let cell = self.fill("Cell", "hello");
+            self.check("a cell that lies", cell, Err(CannotAct::Unsupported));
             let fixed = self.fill("Fixed", "hello");
             self.check("a read-only box", fixed, Err(CannotAct::Disabled));
             let secret = self.fill("Password", "hello");

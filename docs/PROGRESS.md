@@ -29,11 +29,11 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - The windows, each with a trial: the [command bar](../crates/app/examples/bar_trial.rs), the [approval window](../crates/app/examples/approval_trial.rs), and the [status line and the frame](../crates/app/examples/status_trial.rs) around what's about to be used
 - Reading what's in a window, with a [trial](../crates/driver/examples/see_trial.rs) that checks the app still works afterwards
 - Pressing, filling in and scrolling, with a [trial](../crates/driver/examples/act_trial.rs) full of badly behaved buttons and boxes
-- Automatic checks on every change: formatting, tests on Windows, Mac and Linux, licences and known vulnerabilities
+- Automatic checks on every change: formatting, tests on Windows and Linux, licences and known vulnerabilities. Mac is checked once a week
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Prototype: the same actions in real apps, and clicking with the mouse
+- Prototype: clicking and scrolling with the mouse, for apps where the other ways don't work
 
 **Next**
 - The driver decision: compare ours with an existing library in five apps
@@ -134,7 +134,18 @@ The pause on the largest page is Chrome preparing it for accessibility tools. It
 ### 17. Look again before acting, and again afterwards
 **Why:** a window can change between looking and pressing. So we first make sure that the button still has the same name and isn't greyed out or behind a dialog. We never touch password boxes. Afterwards we look for the result, and "nothing happened" is an answer we give.
 **Tested:** on a test app with 150 ordinary actions, each confirmed by asking the control directly. A look, an action and a check together took 148 ms in the middle case and 282 ms or less in 95% of them. We also tried a slow button, a dead one, one that was renamed at the last moment, one that waits for its own dialog, and a box that throws your text away. All were reported correctly.
-**Not tested yet:** real apps.
+**In real apps:** the app itself, or a second look, confirmed what happened.
+
+| App | Result |
+|---|---|
+| Chrome | Pressing, ticking, filling in and scrolling: 165 of 165 worked |
+| Explorer | Choosing a file, opening a menu, scrolling and searching: 34 of 34 worked |
+| Settings | Opening pages, scrolling and searching: 48 of 48 worked |
+| Excel | Choosing cells and changing the view: 20 of 20 worked. Scrolling and filling in cells need the mouse and keyboard |
+
+**Excel's cells pretend:** they accept a text and give it back when asked, but it never reaches the sheet. So we only fill in real text boxes this way.
+**Watch out:** once, a check in Chrome took 5 seconds instead of 1. We couldn't make it happen again. The first look at an app that has just opened also shows very little.
+**Not tested yet:** Notepad.
 **Cost:** a button can do anything, so often we can only say that something changed after the press.
 
 ## Still open
