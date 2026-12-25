@@ -38,7 +38,8 @@ impl From<CannotWatch> for StartError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
-    /// Nothing was sent, because a key such as Ctrl is down. Try again soon.
+    /// Nothing was sent, because a key such as Ctrl is down or one of Zipsay's
+    /// own windows is in front. Try again soon.
     Wait,
     /// Windows didn't take all of it. Check what happened before going on.
     Refused,

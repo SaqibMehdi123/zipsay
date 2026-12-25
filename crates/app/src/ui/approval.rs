@@ -8,7 +8,6 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
-use std::sync::Once;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,15 +19,10 @@ use windows::Win32::Graphics::Gdi::{
     InvalidateRect, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow, PAINTSTRUCT,
     SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::SystemServices::{SS_NOPREFIX, SS_NOTIFY};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{
-    CAccPropServices, IAccPropServices, PROPID_ACC_ROLE, ROLE_SYSTEM_PUSHBUTTON,
-};
+use windows::Win32::UI::Accessibility::{PROPID_ACC_ROLE, ROLE_SYSTEM_PUSHBUTTON};
 use windows::Win32::UI::Controls::{
     BP_PUSHBUTTON, CloseThemeData, DrawThemeBackground, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT,
     EM_GETRECT, EM_SETMARGINS, PBS_DISABLED, PBS_NORMAL, PBS_PRESSED,
@@ -42,7 +36,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 use zipsay_guard::{Approval, Millis, Refusal, Weight, reveal};
 
-use super::control::{instance, line_height, send, set_text, text_of, with_font, work_area};
+use super::control::{
+    annotate, instance, line_height, register, send, set_text, text_of, with_font, work_area,
+};
 use super::look::Look;
 
 /// What is being asked. Zipsay's own code writes all of it, never a model.
@@ -292,35 +288,9 @@ fn text_height(window: HWND, font: HFONT, width: i32) -> i32 {
     })
 }
 
-fn register_classes() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: both functions match what a window class needs, and live as
-        // long as the program. If this fails, making the window fails too.
-        unsafe {
-            let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-            for (name, handler) in [
-                (
-                    WINDOW_CLASS,
-                    on_window as unsafe extern "system" fn(_, _, _, _) -> _,
-                ),
-                (YES_CLASS, on_yes),
-            ] {
-                RegisterClassExW(&WNDCLASSEXW {
-                    cbSize: size_of::<WNDCLASSEXW>() as u32,
-                    lpfnWndProc: Some(handler),
-                    hInstance: instance(),
-                    hCursor: cursor,
-                    lpszClassName: name,
-                    ..Default::default()
-                });
-            }
-        }
-    });
-}
-
 fn open(question: Question) -> io::Result<HWND> {
-    register_classes();
+    register(WINDOW_CLASS, on_window);
+    register(YES_CLASS, on_yes);
     let title = reveal(&question.title);
     let yes = reveal(&question.yes);
     let facts: Vec<String> = question
@@ -394,7 +364,10 @@ fn open(question: Question) -> io::Result<HWND> {
         });
         STATE.set(Some(Rc::clone(&state)));
         // Without this, screen readers wouldn't call it a button.
-        let _ = announce_as_button(state.yes.get());
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
+            let role = ROLE_SYSTEM_PUSHBUTTON as i32;
+            let _ = annotate(state.yes.get(), PROPID_ACC_ROLE, role);
+        }
         dress(&state);
         place(&state, None);
         state.refresh();
@@ -412,18 +385,6 @@ fn open(question: Question) -> io::Result<HWND> {
             dwTimeout: 0,
         });
         Ok(window)
-    }
-}
-
-fn announce_as_button(window: HWND) -> windows::core::Result<()> {
-    // SAFETY: plain calls on this thread, which then keeps running messages.
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let services: IAccPropServices =
-            CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
-        let role = VARIANT::from(ROLE_SYSTEM_PUSHBUTTON as i32);
-        let part = (OBJID_CLIENT.0 as u32, CHILDID_SELF);
-        services.SetHwndProp(window, part.0, part.1, PROPID_ACC_ROLE, &role)
     }
 }
 

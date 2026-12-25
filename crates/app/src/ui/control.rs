@@ -1,15 +1,19 @@
 //! Small helpers for working with Windows' own controls.
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     GetDC, GetMonitorInfoW, GetTextMetricsW, HDC, HFONT, HGDIOBJ, HMONITOR, MONITORINFO, ReleaseDC,
     SelectObject, TEXTMETRICW,
 };
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowTextLengthW, GetWindowTextW, SendMessageW, SetWindowTextW,
-};
-use windows::core::HSTRING;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{GUID, HSTRING, PCWSTR};
 
 pub fn send(window: HWND, message: u32, first: usize, second: isize) -> isize {
     // SAFETY: only used for messages that carry plain numbers.
@@ -67,4 +71,50 @@ pub fn work_area(screen: HMONITOR) -> RECT {
     // SAFETY: `info` has the size it says.
     let _ = unsafe { GetMonitorInfoW(screen, &mut info) };
     info.rcWork
+}
+
+/// Tells Windows about a kind of window, once.
+pub fn register(
+    name: PCWSTR,
+    handler: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+) {
+    // SAFETY: the handler matches what a window class needs, and lives as long
+    // as the program. A second time only fails. If the first time fails, making
+    // the window fails too.
+    unsafe {
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(handler),
+            hInstance: instance(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: name,
+            ..Default::default()
+        });
+    }
+}
+
+/// Tells assistive software something that Windows can't work out by itself.
+/// COM must have been started on this thread.
+pub fn annotate(window: HWND, what: GUID, value: i32) -> windows::core::Result<()> {
+    // SAFETY: plain calls on the thread that owns the window.
+    unsafe {
+        let services: IAccPropServices =
+            CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
+        let value = VARIANT::from(value);
+        services.SetHwndProp(window, OBJID_CLIENT.0 as u32, CHILDID_SELF, what, &value)
+    }
+}
+
+/// Windows 10 doesn't know this setting and keeps square corners.
+pub fn round_corners(window: HWND) {
+    let corner = DWMWCP_ROUND;
+    // SAFETY: passes the value and its size, as this setting requires.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            size_of_val(&corner) as u32,
+        )
+    };
 }

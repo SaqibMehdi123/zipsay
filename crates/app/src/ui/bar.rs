@@ -3,14 +3,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Once;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
-};
 use windows::Win32::Graphics::Gdi::{
     FillRect, HDC, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, UpdateWindow,
 };
@@ -23,7 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-use super::control::{instance, line_height, send, set_text, text_of, work_area};
+use super::control::{
+    instance, line_height, register, round_corners, send, set_text, text_of, work_area,
+};
 use super::look::Look;
 
 const CLASS: PCWSTR = w!("ZipsayBar");
@@ -117,20 +115,10 @@ thread_local! {
 }
 
 fn open(typed: Sender<String>) -> Option<Rc<State>> {
-    static ONCE: Once = Once::new();
+    register(CLASS, on_window);
     // SAFETY: plain window calls on the thread that will run their messages.
     // All text outlives the calls.
     unsafe {
-        ONCE.call_once(|| {
-            RegisterClassExW(&WNDCLASSEXW {
-                cbSize: size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(on_window),
-                hInstance: instance(),
-                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                lpszClassName: CLASS,
-                ..Default::default()
-            });
-        });
         let window = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT,
             CLASS,
@@ -190,17 +178,7 @@ fn open(typed: Sender<String>) -> Option<Rc<State>> {
 fn dress(state: &State) {
     let look = state.look.borrow();
     look.dress_window(state.window);
-    let corner = DWMWCP_ROUND;
-    // SAFETY: passes the value and its size, as this setting requires. Windows 10
-    // doesn't know it and keeps square corners.
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            state.window,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const corner).cast(),
-            size_of_val(&corner) as u32,
-        )
-    };
+    round_corners(state.window);
     look.dress_control(state.text);
     send(state.text, WM_SETFONT, look.heading.0 as usize, 1);
     send(state.hint, WM_SETFONT, look.font.0 as usize, 1);

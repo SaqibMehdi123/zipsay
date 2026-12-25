@@ -26,15 +26,16 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - The code that sends keyboard and mouse input, and a [probe](../crates/driver/examples/tag_probe.rs) that checks we can recognise it afterwards
 - The emergency stop, with a [trial](../crates/app/examples/stop_trial.rs) that stops a busy or frozen driver again and again
 - Stopping as soon as a person uses the mouse or keyboard, with a [trial](../crates/app/examples/takeover_trial.rs) that plays that person
-- The command bar and the approval window, each with a trial ([bar](../crates/app/examples/bar_trial.rs), [approval](../crates/app/examples/approval_trial.rs))
+- The windows, each with a trial: the [command bar](../crates/app/examples/bar_trial.rs), the [approval window](../crates/app/examples/approval_trial.rs), and the [status line and the frame](../crates/app/examples/status_trial.rs) around what's about to be used
 - Automatic checks on every change: formatting, tests on Windows, Mac and Linux, licences and known vulnerabilities
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Prototype: the rest of the windows, meaning the status line, the frame around what's about to be clicked, and settings
+- Prototype: reading large windows without slowing them down
 
 **Next**
-- Prototype: reading large windows without slowing them down
+- The driver decision: our own, or an existing library
+- A settings window, once there is something to set
 
 ## Decisions
 
@@ -101,7 +102,7 @@ We also played a person scrolling, typing, moving the mouse, tapping Shift and p
 
 ### 14. Only a person can say yes
 **Why:** a risky action waits for your yes, so nothing else may be able to give it. Any program can tell a normal Windows button that it was clicked. Ours asks Windows where each press really came from, and ignores the ones that programs send. It also ignores the first moment after the window appears, makes you scroll through long text first, and asks for a longer press when something can't be undone. Hidden characters are shown, so a program can't be made to look like a photo.
-**Tested:** fake clicks, fake key presses, messages to the button and presses through Windows' accessibility tools were all refused. With the check switched off, the first fake click got through, so the check is what stops them.
+**Tested:** fake clicks, fake key presses, messages to the button and presses through Windows' accessibility tools were all refused. A real click and a real long press worked. With the check switched off, the first fake click got through, so the check is what stops them.
 **Not tested yet:** the on-screen keyboard and other assistive tools. Windows says it treats trusted ones like real input, which is what we want.
 **Cost:** a button we draw ourselves.
 

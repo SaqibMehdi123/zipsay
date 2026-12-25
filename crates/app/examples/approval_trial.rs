@@ -15,12 +15,16 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[path = "../tests/support/fake.rs"]
+mod fake;
+
+#[cfg(windows)]
 mod trial {
     use std::process::ExitCode;
     use std::thread::sleep;
     use std::time::Duration;
 
-    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     };
@@ -30,18 +34,17 @@ mod trial {
         UIA_LegacyIAccessiblePatternId,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-        KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-        SendInput, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
+        VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BM_CLICK, FindWindowExW, GetCursorPos, GetForegroundWindow, GetWindowRect, IDOK,
-        PostMessageW, SendMessageW, SetCursorPos, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-        WM_LBUTTONUP,
+        BM_CLICK, FindWindowExW, IDOK, PostMessageW, SendMessageW, WM_COMMAND, WM_KEYDOWN,
+        WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
     };
     use windows::core::w;
     use zipsay::ui::approval::{Answer, Asking, Fact, Question, ask};
     use zipsay_guard::Weight;
+
+    use super::fake::{click, front, press};
 
     fn question(weight: Weight, lines: usize) -> Question {
         let fact = |name: &str, value: &str| Fact {
@@ -67,70 +70,13 @@ mod trial {
         found.expect("the window has a Yes button")
     }
 
-    fn middle_of(window: HWND) -> (i32, i32) {
-        let mut area = RECT::default();
-        // SAFETY: `area` is valid for writing.
-        unsafe { GetWindowRect(window, &mut area) }.expect("the window is there");
-        ((area.left + area.right) / 2, (area.top + area.bottom) / 2)
-    }
-
-    fn send_input(inputs: &[INPUT]) {
-        // SAFETY: the inputs are fully set up, and the size is the real one.
-        let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-        assert_eq!(sent as usize, inputs.len(), "Windows refused the input");
-    }
-
-    fn mouse(flags: MOUSE_EVENT_FLAGS) -> INPUT {
-        INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        }
-    }
-
-    fn key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: key,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        }
-    }
-
     fn tap(which: VIRTUAL_KEY) {
-        send_input(&[
-            key(which, KEYBD_EVENT_FLAGS(0)),
-            key(which, KEYEVENTF_KEYUP),
-        ]);
+        press(&[which]);
         sleep(Duration::from_millis(30));
     }
 
-    /// Clicks with fake input and puts the pointer back.
-    fn click(window: HWND) {
-        let mut before = POINT::default();
-        let (x, y) = middle_of(window);
-        // SAFETY: only reads and sets the pointer's position.
-        unsafe {
-            let _ = GetCursorPos(&mut before);
-            let _ = SetCursorPos(x, y);
-        }
-        send_input(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)]);
-        sleep(Duration::from_millis(50));
-        // SAFETY: as above.
-        let _ = unsafe { SetCursorPos(before.x, before.y) };
-    }
-
     fn in_front(asking: &Asking) -> bool {
-        // SAFETY: only asks which window is in front.
-        unsafe { GetForegroundWindow() == asking.window() }
+        front() == asking.window()
     }
 
     fn fake_click(asking: &Asking) {

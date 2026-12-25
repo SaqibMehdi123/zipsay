@@ -55,6 +55,9 @@ jobs:
       - name: Refuse every fake approval
         if: runner.os == 'Windows'
         run: ./target/debug/examples/approval_trial.exe
+      - name: Keep the status line and the frame out of the way
+        if: runner.os == 'Windows'
+        run: ./target/debug/examples/status_trial.exe
 
   dependencies:
     name: Licences and known vulnerabilities

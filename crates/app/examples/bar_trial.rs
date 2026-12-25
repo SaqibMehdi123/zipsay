@@ -16,127 +16,34 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[path = "../tests/support/fake.rs"]
+mod fake;
+
+#[cfg(windows)]
 mod trial {
     use std::process::ExitCode;
     use std::sync::mpsc::channel;
     use std::thread::{self, sleep};
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-        SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE,
+        VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DispatchMessageW, FindWindowExW, GUITHREADINFO, GetCursorPos,
-        GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect,
-        GetWindowThreadProcessId, IsWindowVisible, MSG, SMTO_NORMAL, SendMessageTimeoutW,
-        SetCursorPos, WM_NULL, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        FindWindowExW, GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindowVisible,
+        SMTO_NORMAL, SendMessageTimeoutW, WM_NULL,
     };
     use windows::core::w;
     use zipsay::ui::bar::{Bar, OpenKey};
 
+    use super::fake::{click, front, other_app, press, write};
+
     const LIMIT: Duration = Duration::from_millis(150);
-
-    fn send_input(inputs: &[INPUT]) {
-        // SAFETY: the inputs are fully set up, and the size is the real one.
-        let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-        assert_eq!(sent as usize, inputs.len(), "Windows refused the input");
-    }
-
-    fn key(which: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: which,
-                    wScan: scan,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        }
-    }
-
-    /// Presses the keys in order, then lets go of them.
-    fn press(keys: &[VIRTUAL_KEY]) {
-        let down = keys.iter().map(|k| key(*k, 0, KEYBD_EVENT_FLAGS(0)));
-        let up = keys.iter().rev().map(|k| key(*k, 0, KEYEVENTF_KEYUP));
-        send_input(&down.chain(up).collect::<Vec<_>>());
-    }
-
-    fn write(text: &str) {
-        let nothing = VIRTUAL_KEY(0);
-        let letters = text.encode_utf16().flat_map(|unit| {
-            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP]
-                .map(|flags| key(nothing, unit, flags))
-        });
-        send_input(&letters.collect::<Vec<_>>());
-    }
-
-    /// A plain window that plays the app the person was using.
-    fn other_app() -> HWND {
-        let (ready_in, ready) = channel();
-        thread::spawn(move || {
-            // SAFETY: plain window calls on the thread that runs their messages.
-            unsafe {
-                let window = CreateWindowExW(
-                    WS_EX_TOPMOST,
-                    w!("STATIC"),
-                    w!("Another app"),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                    40,
-                    40,
-                    300,
-                    120,
-                    None,
-                    None,
-                    None,
-                    None,
-                );
-                let window = window.expect("the window opens");
-                let _ = ready_in.send(window.0 as usize);
-                let mut message = MSG::default();
-                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                    DispatchMessageW(&message);
-                }
-            }
-        });
-        HWND(ready.recv().expect("the window opens") as *mut _)
-    }
-
-    fn click(window: HWND) {
-        let mouse = |dw_flags| INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dwFlags: dw_flags,
-                    ..Default::default()
-                },
-            },
-        };
-        let (mut area, mut before) = (RECT::default(), POINT::default());
-        // SAFETY: both are valid for writing.
-        unsafe {
-            let _ = GetWindowRect(window, &mut area);
-            let _ = GetCursorPos(&mut before);
-            let _ = SetCursorPos((area.left + area.right) / 2, area.top + 15);
-        }
-        send_input(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)]);
-        sleep(Duration::from_millis(100));
-        // SAFETY: only sets the pointer's position.
-        let _ = unsafe { SetCursorPos(before.x, before.y) };
-    }
-
-    fn front() -> HWND {
-        // SAFETY: only asks which window is in front.
-        unsafe { GetForegroundWindow() }
-    }
 
     fn wait_until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();

@@ -7,16 +7,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
+    THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, GetPhysicalCursorPos, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-    LLKHF_UP, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetPhysicalCursorPos,
+    GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED,
+    MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint,
 };
 use zipsay_driver::batch::{Batch, Input};
 use zipsay_guard::{
@@ -51,13 +53,12 @@ impl Shared {
 
     /// Called for every key press and mouse movement on the computer, so it has
     /// to be quick.
-    fn notice(&self, kind: Kind, injected: bool, extra_info: usize) {
+    fn notice(&self, kind: Kind, injected: bool, extra_info: usize, on_our_window: bool) {
         let event = Event {
             at: self.now(),
             source: Source::from_hook(injected, extra_info, self.tag),
             kind,
-            // Zipsay has no windows yet.
-            on_our_window: false,
+            on_our_window,
         };
         let stop_key = match kind {
             Kind::KeyDown(Key(key)) => self.stop_key.is_completed_by(key),
@@ -90,10 +91,20 @@ thread_local! {
     static HERE: RefCell<Option<Arc<Shared>>> = const { RefCell::new(None) };
 }
 
-fn notice(kind: Kind, injected: bool, extra_info: usize) {
+/// Using our own windows, such as the Stop button, isn't taking over.
+fn is_ours(window: HWND) -> bool {
+    let mut process = 0;
+    // SAFETY: `process` is valid for writing.
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut process));
+        process == GetCurrentProcessId()
+    }
+}
+
+fn notice(kind: Kind, injected: bool, extra_info: usize, window: HWND) {
     HERE.with_borrow(|shared| {
         if let Some(shared) = shared {
-            shared.notice(kind, injected, extra_info);
+            shared.notice(kind, injected, extra_info, is_ours(window));
         }
     });
 }
@@ -108,7 +119,14 @@ unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LR
         } else {
             Kind::KeyDown(key)
         };
-        notice(kind, info.flags.contains(LLKHF_INJECTED), info.dwExtraInfo);
+        // SAFETY: only asks which window is in front.
+        let window = unsafe { GetForegroundWindow() };
+        notice(
+            kind,
+            info.flags.contains(LLKHF_INJECTED),
+            info.dwExtraInfo,
+            window,
+        );
     }
     // SAFETY: passes on exactly what Windows gave us.
     unsafe { CallNextHookEx(None, code, message, data) }
@@ -120,7 +138,9 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, data: LPARAM) -> 
         let info = unsafe { &*(data.0 as *const MSLLHOOKSTRUCT) };
         if let Some(kind) = mouse_kind(message.0 as u32, info) {
             let injected = info.flags & LLMHF_INJECTED != 0;
-            notice(kind, injected, info.dwExtraInfo);
+            // SAFETY: only asks which window is there.
+            let window = unsafe { WindowFromPoint(info.pt) };
+            notice(kind, injected, info.dwExtraInfo, window);
         }
     }
     // SAFETY: passes on exactly what Windows gave us.
@@ -218,6 +238,11 @@ impl Watcher {
 
     /// Checks that nothing stands in the way, and announces what is coming.
     pub fn announce(&self, batch: &Batch) -> Result<Announced, State> {
+        // SAFETY: only asks which window is in front.
+        if is_ours(unsafe { GetForegroundWindow() }) {
+            // Zipsay must never type into its own windows.
+            return Err(State::Hold);
+        }
         let now = self.shared.now();
         let mut detector = lock(&self.shared.detector);
         let state = detector.state(now);
