@@ -68,6 +68,8 @@ pub enum CannotAct {
     Refused,
     /// The text has a line break or another character that does something.
     NotText,
+    /// It isn't the address of a single cell in this sheet.
+    NoSuchCell,
     /// What we'd type would end up in another place.
     KeyboardElsewhere,
     /// Somebody holds down Ctrl, Shift, Alt or the Windows key.

@@ -14,6 +14,7 @@
 //! 132456  wheel down  50028   Grid
 //! ```
 //!
+//! A cell in Excel is found by its address, even if it's out of view.
 //! In a text, `\n` starts a new line. Every answer has how long the look and the action took, in milliseconds.
 
 #[cfg(not(windows))]
@@ -79,6 +80,17 @@ mod hands {
             let mut things = view.elements.iter();
             things.position(|e| e.name == name && (kind == 0 || e.kind.0 == kind))
         };
+        const CELL: i32 = 50029;
+        if kind == CELL {
+            let started = Instant::now();
+            let result = if command == "type" {
+                eyes.type_in_cell(window, name, parts.next()?, never, send)
+            } else {
+                eyes.choose_cell(window, name)
+            };
+            let acted = started.elapsed().as_millis();
+            return Some(format!("{result:?}\t{looked}\t{acted}"));
+        }
         let mut place = find(&view);
         if place.is_none() && !view.complete {
             let longer = Limits {

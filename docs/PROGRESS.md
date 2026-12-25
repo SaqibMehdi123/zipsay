@@ -31,6 +31,7 @@ Last updated: 26 December 2026. Current phase: **1, prototypes**. There is no ap
 - Pressing, filling in and scrolling, with a [trial](../crates/driver/examples/act_trial.rs) full of badly behaved buttons and boxes
 - Clicking and scrolling with the mouse, with a [trial](../crates/app/examples/click_trial.rs) that checks every click lands on the right pixel and every typed letter arrives
 - [Typing with the keyboard](#20-type-in-small-steps), for cells in Excel and boxes that can't be filled in directly
+- [Reaching any cell in Excel](#21-ask-excel-itself-but-type-like-a-person), near or far, by its address
 - The driver decision: we measured our own against an existing one in five apps, and [kept ours](#19-keep-our-own-driver)
 - Automatic checks on every change: formatting, tests on Windows and Linux, licences and known vulnerabilities. Mac is checked once a week
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
@@ -39,7 +40,6 @@ Last updated: 26 December 2026. Current phase: **1, prototypes**. There is no ap
 - Getting read, act and read again under half a second in Excel, Chrome and Explorer too
 
 **Next**
-- Reaching any cell in Excel. For now we only see the first two rows of the sheet
 - A settings window, once there is something to set
 
 ## Decisions
@@ -195,6 +195,22 @@ The test app now also has a slow box, one that corrects your spelling, one that 
 **What the tests caught:** our first version sent two more groups after a box had jumped to the password box, and in Notepad it said "done" one letter too early.
 **Not tested yet:** typing while an input method, such as the Japanese one, is halfway through a word.
 **Cost:** if a box jumps by itself, up to 15 letters can still land in the next one. And if typing is interrupted, a part of the text stays behind.
+
+### 21. Ask Excel itself, but type like a person
+**Why:** we first looked for cells the way a screen reader does. That only shows the cells in view, and it was slow and fragile. Excel also offers its own objects to other programs, as Microsoft [describes](https://learn.microsoft.com/en-us/windows/win32/api/oleacc/nf-oleacc-accessibleobjectfromwindow). They know every cell and answer in a few milliseconds. So we use them to find a cell, choose it and read it.
+**Why we still type:** a value that a program puts in a cell can't be undone, and in our test it emptied the whole undo list. It also [skips the rules](https://learn.microsoft.com/en-us/answers/questions/5046522/validation-not-triggering) for what a cell may hold. Typing keeps both, and choosing a cell leaves the undo list alone.
+**Never waiting forever:** now and then, Excel doesn't answer a question that arrives just after Enter. Our first version then waited for good, within the first dozen texts. Excel's objects are made for callers on a certain kind of thread, so we now ask from one of those, with a [time limit](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nf-objidl-imessagefilter-messagepending) of half a second, and then ask again.
+**Tested:** in Excel 16, with Excel's own answer as the truth.
+
+| What | Correct | Middle time |
+|---|---|---|
+| Choosing a random cell, near or up to a million rows away | 8 of 8 | 0.09 s |
+| Typing into a random cell | 16 of 16 | 0.21 s |
+| Typing one text after another | 116 of 116 | 0.13 s |
+| Odd cases | 33 of 33 | |
+
+The odd cases are things like frozen rows, hidden rows, merged cells, a locked sheet, a cell under a chart, a value that isn't allowed, and a person who is typing in another cell. We switched off four protections one at a time, and the trial noticed each of them.
+**Cost:** this only works in Excel. Other spreadsheets need their own way. When Excel leaves a question open, typing takes about 0.7 s.
 
 ## Still open
 

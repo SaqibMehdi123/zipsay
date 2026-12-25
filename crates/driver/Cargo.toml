@@ -14,6 +14,8 @@ features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Threading",
@@ -24,9 +26,9 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
-# Only for the test app in `see_trial`, whose macro needs it by name.
-[target.'cfg(windows)'.dev-dependencies]
-windows-core = "0.101"
+# The macro that makes a COM object needs it by name.
+[target.'cfg(windows)'.dependencies.windows-core]
+version = "0.101"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

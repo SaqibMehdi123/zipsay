@@ -47,6 +47,7 @@ mod id {
     pub const JUMPY: i32 = 120;
     pub const SLOW: i32 = 121;
     pub const SHEET: i32 = 122;
+    pub const DESK: i32 = 123;
 }
 
 #[cfg(windows)]
@@ -56,34 +57,40 @@ mod app {
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
+    use windows::Win32::Foundation::{DISP_E_EXCEPTION, DISP_E_UNKNOWNNAME, RPC_E_CALL_REJECTED};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::MapWindowPoints;
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO, IDispatch,
+        IDispatch_Impl, ITypeInfo,
+    };
+    use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
+    use windows::Win32::UI::Accessibility::LresultFromObject;
     use windows::Win32::UI::Accessibility::{
         IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
-        IRawElementProviderSimple_Impl, IScrollProvider, IScrollProvider_Impl,
-        ISelectionItemProvider, ISelectionItemProvider_Impl, IValueProvider, IValueProvider_Impl,
-        ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
-        ScrollAmount, ScrollAmount_LargeIncrement, UIA_ButtonControlTypeId,
-        UIA_ControlTypePropertyId, UIA_DataItemControlTypeId, UIA_InvokePatternId, UIA_PATTERN_ID,
-        UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemPatternId,
-        UIA_ValuePatternId, UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
+        IRawElementProviderSimple_Impl, IScrollProvider, IScrollProvider_Impl, IValueProvider,
+        IValueProvider_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
+        ProviderOptions_UseComThreading, ScrollAmount, ScrollAmount_LargeIncrement,
+        UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
+        UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId,
+        UIA_ScrollPatternId, UIA_ValuePatternId, UiaHostProviderFromHwnd,
+        UiaReturnRawElementProvider, UiaRootObjectId,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DELETE, VK_RETURN};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DELETE, VK_ESCAPE, VK_RETURN};
     use windows::Win32::UI::WindowsAndMessaging::{
         BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW,
         DefWindowProcW, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, ES_MULTILINE,
         ES_PASSWORD, ES_READONLY, FindWindowExW, GetClassInfoW, GetClientRect, GetDlgItem,
         GetMessageW, GetParent, GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOP, KillTimer,
-        LB_ADDSTRING, MB_OK, MSG, MessageBoxW, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW,
-        PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-        SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_TIMER,
-        WNDCLASSW, WNDPROC, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
-        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+        LB_ADDSTRING, MB_OK, MSG, MessageBoxW, OBJID_NATIVEOM, PM_NOREMOVE, PM_QS_SENDMESSAGE,
+        PeekMessageW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SendMessageW, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_GETOBJECT,
+        WM_KEYDOWN, WM_SETTEXT, WM_TIMER, WNDCLASSW, WNDPROC, WS_CHILD, WS_DISABLED,
+        WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
     };
     use windows::core::{BOOL, BSTR, Error, HSTRING, IUnknown, PCWSTR, Result, implement, w};
+    use windows::core::{GUID, Interface};
 
     use super::id;
 
@@ -91,6 +98,7 @@ mod app {
     pub const DIALOG_TITLE: PCWSTR = w!("Zipsay test dialog");
 
     const FORGOTTEN: usize = 2;
+    const REFUSAL: usize = 3;
 
     thread_local! {
         static PRESSED: cell::Cell<u32> = const { cell::Cell::new(0) };
@@ -190,6 +198,11 @@ mod app {
                 // Nobody needs it for this long, so the trial was cut off.
                 WM_TIMER if first.0 == FORGOTTEN => {
                     PostQuitMessage(0);
+                    LRESULT(0)
+                }
+                WM_TIMER if first.0 == REFUSAL => {
+                    let _ = KillTimer(Some(window), REFUSAL);
+                    MessageBoxW(Some(window), w!("Not allowed"), DIALOG_TITLE, MB_OK);
                     LRESULT(0)
                 }
                 WM_TIMER => {
@@ -307,90 +320,147 @@ mod app {
         }
     }
 
-    /// Like a cell in Excel in the ways that matter for typing. The first letter
-    /// opens a small box on top of it, and Enter puts the text in the cell.
-    #[implement(IRawElementProviderSimple, IValueProvider, ISelectionItemProvider)]
-    struct SheetCell(
-        /// A window handle, as a number that any thread may hold.
+    /// Like Excel in the ways that matter for typing. It has one cell, B2. The
+    /// first letter opens a small box on top of it, and Enter puts the text in the
+    /// cell. This is every object that Excel offers to other programs at once.
+    #[implement(IDispatch, Agile = false)]
+    struct Excel(
+        /// The sheet's window, as a number that any thread may hold.
         usize,
     );
 
     thread_local! {
         static SHEET_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
         static SUGGESTS: cell::Cell<bool> = const { cell::Cell::new(false) };
+        static CHOSEN: cell::Cell<bool> = const { cell::Cell::new(false) };
         static EDIT: cell::Cell<WNDPROC> = const { cell::Cell::new(None) };
     }
 
-    impl IRawElementProviderSimple_Impl for SheetCell_Impl {
-        fn ProviderOptions(&self) -> Result<ProviderOptions> {
-            Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+    const NAMES: [PCWSTR; 19] = [
+        w!("ActiveSheet"),
+        w!("Application"),
+        w!("ActiveCell"),
+        w!("VisibleRange"),
+        w!("Panes"),
+        w!("Item"),
+        w!("Range"),
+        w!("Goto"),
+        w!("Address"),
+        w!("Formula"),
+        w!("Text"),
+        w!("Left"),
+        w!("Top"),
+        w!("Width"),
+        w!("Height"),
+        w!("Count"),
+        w!("AllowEdit"),
+        w!("PointsToScreenPixelsX"),
+        w!("PointsToScreenPixelsY"),
+    ];
+
+    impl Excel {
+        fn sheet(&self) -> HWND {
+            HWND(self.0 as *mut _)
         }
 
-        fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
-            if pattern == UIA_ValuePatternId {
-                Ok(IValueProvider::from(SheetCell(self.0)).into())
-            } else if pattern == UIA_SelectionItemPatternId {
-                Ok(ISelectionItemProvider::from(SheetCell(self.0)).into())
-            } else {
-                Err(Error::empty())
+        fn choose(&self) {
+            // Like the inside of merged cells: Excel chooses another one.
+            CHOSEN.set(SHEET_TEXT.with_borrow(|text| text != "merged"));
+            // SAFETY: plain window calls on the thread that owns the windows.
+            unsafe {
+                let _ = SetFocus(Some(self.sheet()));
             }
         }
 
-        fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
-            Ok(if property == UIA_ControlTypePropertyId {
-                VARIANT::from(UIA_DataItemControlTypeId.0)
-            } else {
-                VARIANT::default()
+        fn answer(&self, name: &str, about: Option<&VARIANT>) -> Result<VARIANT> {
+            let number = || about.map_or(Ok(0), i32::try_from);
+            let mut spot = [POINT::default()];
+            let mut area = RECT::default();
+            // SAFETY: plain window calls on the thread that owns the windows, and
+            // the kind says that there is a text.
+            let asked = unsafe {
+                if FindWindowExW(GetParent(self.sheet()).ok(), None, CELL_EDITOR, None).is_ok() {
+                    return Err(RPC_E_CALL_REJECTED.into());
+                }
+                let _ = GetClientRect(self.sheet(), &mut area);
+                let _ = MapWindowPoints(Some(self.sheet()), None, &mut spot);
+                about.and_then(|about| {
+                    let about = &about.Anonymous.Anonymous;
+                    (about.vt == VT_BSTR).then(|| about.Anonymous.bstrVal.to_vec())
+                })
+            };
+            let text = SHEET_TEXT.with_borrow(Clone::clone);
+            Ok(match name {
+                "Range" if asked != Some("B2".encode_utf16().collect()) => {
+                    return Err(DISP_E_EXCEPTION.into());
+                }
+                "Goto" => {
+                    self.choose();
+                    VARIANT::default()
+                }
+                "Address" => VARIANT::from(if CHOSEN.get() { "$B$2" } else { "$B$3" }),
+                "Formula" | "Text" => VARIANT::from(text.as_str()),
+                "Left" | "Top" => VARIANT::from(0.0),
+                "Width" => VARIANT::from(f64::from(area.right)),
+                "Height" => VARIANT::from(f64::from(area.bottom)),
+                "Count" => VARIANT::from(1),
+                "AllowEdit" => VARIANT::from(text != "locked"),
+                "PointsToScreenPixelsX" => VARIANT::from(spot[0].x + number()?),
+                "PointsToScreenPixelsY" => VARIANT::from(spot[0].y + number()?),
+                _ => VARIANT::from(IDispatch::from(Excel(self.0))),
             })
-        }
-
-        fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-            // SAFETY: the window belongs to this program.
-            unsafe { UiaHostProviderFromHwnd(HWND(self.0 as *mut _)) }
         }
     }
 
-    impl IValueProvider_Impl for SheetCell_Impl {
-        fn SetValue(&self, _: &PCWSTR) -> Result<()> {
+    impl IDispatch_Impl for Excel_Impl {
+        fn GetTypeInfoCount(&self) -> Result<u32> {
+            Ok(0)
+        }
+
+        fn GetTypeInfo(&self, _: u32, _: u32) -> Result<ITypeInfo> {
             Err(Error::empty())
         }
 
-        fn Value(&self) -> Result<BSTR> {
-            Ok(SHEET_TEXT.with_borrow(|text| BSTR::from(text.as_str())))
-        }
-
-        fn IsReadOnly(&self) -> Result<BOOL> {
-            Ok(false.into())
-        }
-    }
-
-    impl ISelectionItemProvider_Impl for SheetCell_Impl {
-        fn Select(&self) -> Result<()> {
-            let cell = HWND(self.0 as *mut _);
-            // SAFETY: plain window calls on the thread that owns the windows.
+        fn GetIDsOfNames(
+            &self,
+            _: *const GUID,
+            names: *const PCWSTR,
+            _: u32,
+            _: u32,
+            numbers: *mut i32,
+        ) -> Result<()> {
+            // SAFETY: Windows gives us a name and a place for its number.
             unsafe {
-                if let Ok(editor) = FindWindowExW(GetParent(cell).ok(), None, CELL_EDITOR, None) {
-                    let _ = DestroyWindow(editor);
-                }
-                let _ = SetFocus(Some(cell));
+                let place = NAMES
+                    .iter()
+                    .position(|it| it.as_wide() == (*names).as_wide());
+                *numbers = place.ok_or(DISP_E_UNKNOWNNAME)? as i32;
             }
             Ok(())
         }
 
-        fn AddToSelection(&self) -> Result<()> {
-            Err(Error::empty())
-        }
-
-        fn RemoveFromSelection(&self) -> Result<()> {
-            Err(Error::empty())
-        }
-
-        fn IsSelected(&self) -> Result<BOOL> {
-            Ok(true.into())
-        }
-
-        fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
-            Err(Error::empty())
+        fn Invoke(
+            &self,
+            number: i32,
+            _: *const GUID,
+            _: u32,
+            _: DISPATCH_FLAGS,
+            question: *const DISPPARAMS,
+            answer: *mut VARIANT,
+            _: *mut EXCEPINFO,
+            _: *mut u32,
+        ) -> Result<()> {
+            // SAFETY: Windows gives us a question, and a place for the answer or
+            // nothing.
+            unsafe {
+                let about = ((*question).cArgs > 0).then(|| &*(*question).rgvarg);
+                let name = NAMES[number as usize].to_string().unwrap_or_default();
+                let says = self.answer(&name, about)?;
+                if !answer.is_null() {
+                    answer.write(says);
+                }
+            }
+            Ok(())
         }
     }
 
@@ -404,9 +474,14 @@ mod app {
     ) -> LRESULT {
         // SAFETY: plain window calls on the thread that owns the windows.
         unsafe {
-            if message == WM_GETOBJECT && second.0 as i32 == UiaRootObjectId {
-                let provider: IRawElementProviderSimple = SheetCell(window.0 as usize).into();
-                return UiaReturnRawElementProvider(window, first, second, &provider);
+            if message == WM_GETOBJECT && second.0 as i32 == OBJID_NATIVEOM.0 {
+                let excel: IDispatch = Excel(window.0 as usize).into();
+                return LresultFromObject(&IDispatch::IID, first, &excel);
+            } else if message == WM_SETTEXT {
+                SHEET_TEXT.take();
+                if let Ok(editor) = FindWindowExW(GetParent(window).ok(), None, CELL_EDITOR, None) {
+                    let _ = DestroyWindow(editor);
+                }
             } else if message == WM_CHAR && first.0 >= 32 {
                 let mut area = RECT::default();
                 let mut corner = [POINT::default()];
@@ -436,6 +511,27 @@ mod app {
         }
     }
 
+    unsafe extern "system" fn on_desk(
+        window: HWND,
+        message: u32,
+        first: WPARAM,
+        second: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: passes on exactly what Windows gave us.
+        unsafe { DefWindowProcW(window, message, first, second) }
+    }
+
+    fn leave_the_editor(editor: HWND) {
+        // SAFETY: plain window calls on the thread that owns the windows.
+        unsafe {
+            let sheet = GetParent(editor).ok();
+            let _ = DestroyWindow(editor);
+            if let Some(cell) = sheet.and_then(|it| GetDlgItem(Some(it), id::SHEET).ok()) {
+                let _ = SetFocus(Some(cell));
+            }
+        }
+    }
+
     unsafe extern "system" fn on_cell_editor(
         window: HWND,
         message: u32,
@@ -446,6 +542,9 @@ mod app {
         unsafe {
             if message == WM_KEYDOWN && first.0 == usize::from(VK_DELETE.0) {
                 SUGGESTS.set(false);
+            } else if message == WM_KEYDOWN && first.0 == usize::from(VK_ESCAPE.0) {
+                leave_the_editor(window);
+                return LRESULT(0);
             } else if message == WM_KEYDOWN && first.0 == usize::from(VK_RETURN.0) {
                 let mut text = [0; 200];
                 let length = GetWindowTextW(window, &mut text) as usize;
@@ -458,8 +557,15 @@ mod app {
                 if SUGGESTS.get() {
                     text += "sauce";
                 }
+                // It already shows a text that it is about to complain about.
+                let refuses = text == "refused";
+                CHOSEN.set(refuses);
                 SHEET_TEXT.set(text);
-                let _ = DestroyWindow(window);
+                let sheet = GetParent(window).ok();
+                leave_the_editor(window);
+                if refuses {
+                    SetTimer(sheet.and_then(|it| GetParent(it).ok()), REFUSAL, 100, None);
+                }
                 return LRESULT(0);
             }
             CallWindowProcW(EDIT.get(), window, message, first, second)
@@ -616,7 +722,7 @@ mod app {
             });
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(on_sheet),
-                lpszClassName: w!("XLSpreadsheetCell"),
+                lpszClassName: w!("EXCEL7"),
                 ..Default::default()
             });
             let mut edit = WNDCLASSW::default();
@@ -626,6 +732,11 @@ mod app {
                 lpfnWndProc: Some(on_cell_editor),
                 lpszClassName: CELL_EDITOR,
                 ..edit
+            });
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(on_desk),
+                lpszClassName: w!("XLDESK"),
+                ..Default::default()
             });
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(on_sleepy),
@@ -688,7 +799,22 @@ mod app {
             add(button, w!("Tick"), id::TICK, BS_AUTOCHECKBOX, 26);
             add(w!("ZipsayBlocking"), w!("Blocking"), id::BLOCKING, 0, 26);
             add(w!("ZipsayCell"), w!("Cell"), id::CELL, 0, 20);
-            add(w!("XLSpreadsheetCell"), w!("Sheet"), id::SHEET, 0, 20);
+            let desk = add(w!("XLDESK"), w!("Desk"), id::DESK, 0, 20);
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EXCEL7"),
+                w!("Sheet"),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                370,
+                20,
+                Some(desk),
+                Some(HMENU(id::SHEET as isize as *mut _)),
+                None,
+                None,
+            )
+            .expect("the sheet is made");
             add(w!("ZipsaySleepy"), w!("Sleepy"), id::SLEEPY, 0, 20);
             add(button, w!("Choice"), id::CHOICE, BS_AUTORADIOBUTTON, 26);
             // A label right before a box gives the box its name.
@@ -736,17 +862,17 @@ mod trial {
 
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_CONTROL, keybd_event,
+        KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_CONTROL, VK_ESCAPE, keybd_event,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BM_GETCHECK, CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW, GetDlgItem,
-        GetWindowThreadProcessId, HWND_TOPMOST, LB_GETTOPINDEX, PostMessageW, SWP_NOACTIVATE,
-        SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos, WINDOW_EX_STYLE, WM_CLOSE,
-        WM_GETTEXT, WM_SETTEXT, WS_POPUP, WS_VISIBLE,
+        BM_GETCHECK, CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW, GetClassNameW,
+        GetDlgItem, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST, LB_GETTOPINDEX,
+        PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos,
+        WINDOW_EX_STYLE, WM_CLOSE, WM_GETTEXT, WM_SETTEXT, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::{HSTRING, w};
     use zipsay_driver::act::{CannotAct, Proof, Towards};
-    use zipsay_driver::batch::{Batch, Button};
+    use zipsay_driver::batch::{Batch, Button, Input};
     use zipsay_driver::input;
     use zipsay_driver::see::{Eyes, From, Limits, View};
 
@@ -846,6 +972,15 @@ mod trial {
             self.ask(id::PASSWORD, EM_LINELENGTH, 0, 0)
         }
 
+        fn empty_the_cell(&self) {
+            // SAFETY: only sends a message to the test app's own sheet.
+            unsafe {
+                let desk = GetDlgItem(Some(self.1), id::DESK).ok();
+                let sheet = desk.and_then(|desk| GetDlgItem(Some(desk), id::SHEET).ok());
+                SendMessageW(sheet.expect("it's there"), WM_SETTEXT, None, None);
+            }
+        }
+
         fn rename(&self, id: i32, name: &str) {
             self.ask(id, WM_SETTEXT, 0, HSTRING::from(name).as_ptr() as isize);
         }
@@ -880,7 +1015,32 @@ mod trial {
         fn check<T: PartialEq + std::fmt::Debug>(&mut self, what: &str, got: T, wanted: T) {
             if got != wanted {
                 self.failed += 1;
+                if let Some(class) = self.other_program_in_front() {
+                    println!(
+                        "{what}: got {got:?}, but a window of another program ({class}) is in"
+                    );
+                    println!(
+                        "front, so this says nothing. Leave the computer alone and try again."
+                    );
+                    let _ = self.app.0.kill();
+                    std::process::exit(2);
+                }
                 println!("FAILED: {what}: got {got:?}, wanted {wanted:?}");
+            }
+        }
+
+        fn other_program_in_front(&self) -> Option<String> {
+            let mut class = [0; 64];
+            // SAFETY: only asks about windows, and `class` is valid for writing.
+            unsafe {
+                let front = GetForegroundWindow();
+                let mut owner = 0;
+                GetWindowThreadProcessId(front, Some(&mut owner));
+                let length = GetClassNameW(front, &mut class) as usize;
+                let mut tested = 0;
+                GetWindowThreadProcessId(self.app.1, Some(&mut tested));
+                let is_ours = [tested, std::process::id()].contains(&owner);
+                (!is_ours).then(|| String::from_utf16_lossy(&class[..length]))
             }
         }
 
@@ -1085,14 +1245,29 @@ mod trial {
             allowed: usize,
         ) -> (Result<Proof, CannotAct>, usize) {
             const BOXES: [i32; 3] = [50004, 50030, 50029];
-            let view = self.look();
-            let place = Self::place(&view, name, &BOXES);
             let mut sent = 0;
-            let result = self.eyes.type_text(&view, place, text, never, |batch| {
+            let send = |batch: &Batch| {
                 sent += 1;
                 sent <= allowed && input::send(batch, 0x5A49_5053).is_ok()
-            });
+            };
+            let result = self.type_with(name, text, &BOXES, send);
             (result, sent)
+        }
+
+        /// B2 is the cell of the imitation Excel, and all others are boxes.
+        fn type_with(
+            &self,
+            name: &str,
+            text: &str,
+            kinds: &[i32],
+            send: impl FnMut(&Batch) -> bool,
+        ) -> Result<Proof, CannotAct> {
+            if name == "B2" {
+                return self.eyes.type_in_cell(self.app.1, name, text, never, send);
+            }
+            let view = self.look();
+            let place = Self::place(&view, name, kinds);
+            self.eyes.type_text(&view, place, text, never, send)
         }
 
         fn with_the_keyboard(&mut self) {
@@ -1192,38 +1367,61 @@ mod trial {
                 "'quoted'",
                 "A text of a few groups. 😀 سلام",
             ] {
-                let typed = self.types("Sheet", text, ANY).0;
+                let typed = self.types("B2", text, ANY).0;
                 self.check(text, typed, Ok(Proof::Seen));
             }
+            let refused = self.types("B2", "refused", ANY).0;
+            self.check("a refused text", refused, Ok(Proof::SomethingChanged));
+            self.close_the_dialog();
+
             let window = self.app.1;
-            for name in ["Box", "Sheet"] {
-                self.is_interrupted(name, || Some(InFront::open()));
+            for name in ["Box", "B2"] {
+                self.is_interrupted(name, 0, || Some(InFront::open()));
             }
-            self.is_interrupted("Sheet", || {
+            self.is_interrupted("B2", 1, || {
                 // As if the person chose another cell.
                 // SAFETY: only moves the test app's own little box.
                 unsafe {
-                    let editor = FindWindowExW(Some(window), None, app::CELL_EDITOR, None);
+                    let desk = GetDlgItem(Some(window), id::DESK).ok();
+                    let editor = FindWindowExW(desk, None, app::CELL_EDITOR, None);
                     let flags = SWP_NOACTIVATE | SWP_NOSIZE;
                     let moved =
-                        editor.and_then(|editor| SetWindowPos(editor, None, 10, 5, 0, 0, flags));
+                        editor.and_then(|editor| SetWindowPos(editor, None, 0, 15, 0, 0, flags));
                     moved.expect("the box is open");
                 }
                 None
             });
+
+            for (holds, error) in [
+                ("locked", CannotAct::Disabled),
+                ("merged", CannotAct::NoSuchCell),
+            ] {
+                let typed = self.types("B2", holds, ANY).0;
+                self.check(holds, typed, Ok(Proof::Seen));
+                let ignored = self.types("B2", "hello", ANY);
+                self.check("a cell that won't take it", ignored, (Err(error), 0));
+                self.app.empty_the_cell();
+            }
         }
 
         /// Something happens between two groups, so the second must not be sent.
-        fn is_interrupted(&mut self, name: &str, happens: impl Fn() -> Option<InFront>) {
-            const BOXES: [i32; 2] = [50004, 50029];
-            let view = self.look();
-            let place = Self::place(&view, name, &BOXES);
+        /// Our letters are only taken back if they opened a box on another cell.
+        fn is_interrupted(
+            &mut self,
+            name: &str,
+            taken_back: usize,
+            happens: impl Fn() -> Option<InFront>,
+        ) {
             let mut other = None;
-            let mut sent = 0;
+            let (mut groups, mut escapes) = (0, 0);
             let text = "hello ".repeat(9);
-            let result = self.eyes.type_text(&view, place, &text, never, |batch| {
-                sent += 1;
-                if sent == 2 {
+            let result = self.type_with(name, &text, &[50004], |batch: &Batch| {
+                if batch.inputs()[0] == Input::KeyDown(VK_ESCAPE.0) {
+                    escapes += 1;
+                    return input::send(batch, 0x5A49_5053).is_ok();
+                }
+                groups += 1;
+                if groups == 2 {
                     return false;
                 }
                 let done = input::send(batch, 0x5A49_5053).is_ok();
@@ -1231,8 +1429,9 @@ mod trial {
                 other = happens();
                 done
             });
-            let elsewhere = (Err(CannotAct::KeyboardElsewhere), 1);
-            self.check("interrupted", (result, sent), elsewhere);
+            let elsewhere = (Err(CannotAct::KeyboardElsewhere), 1, taken_back);
+            self.check("interrupted", (result, groups, escapes), elsewhere);
+            self.app.empty_the_cell();
             drop(other);
         }
 
@@ -1247,12 +1446,24 @@ mod trial {
             // The dialog is in the way now, so nothing behind it may be pressed.
             let behind = self.eyes.press(&view, count, never);
             self.check("behind a dialog", behind, Err(CannotAct::Disabled));
+            self.close_the_dialog();
+        }
+
+        fn close_the_dialog(&mut self) {
             // SAFETY: only finds the test app's own dialog and closes it.
-            let closed = unsafe {
+            let close = || unsafe {
                 FindWindowW(None, app::DIALOG_TITLE)
                     .and_then(|dialog| PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0)))
             };
-            self.check("the dialog was open", closed.is_ok(), true);
+            // The window behind it is switched off a moment before it shows.
+            let closed = (0..20).any(|_| {
+                let closed = close().is_ok();
+                if !closed {
+                    sleep(Duration::from_millis(20));
+                }
+                closed
+            });
+            self.check("the dialog was open", closed, true);
             sleep(Duration::from_millis(200));
         }
     }

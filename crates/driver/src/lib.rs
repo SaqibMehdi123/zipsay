@@ -16,6 +16,7 @@ pub fn use_real_pixels() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
+pub mod address;
 pub mod batch;
 pub mod protocol;
 pub mod text;
@@ -23,8 +24,12 @@ pub mod text;
 #[cfg(windows)]
 pub mod act;
 #[cfg(windows)]
+mod excel;
+#[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
 pub mod see;
+#[cfg(windows)]
+mod sheet;
 #[cfg(windows)]
 mod typing;

@@ -16,15 +16,18 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
     IUIAutomationTreeWalker, TreeScope_Element, UIA_BoundingRectanglePropertyId,
     UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId,
-    UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ImageControlTypeId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
-    UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId,
+    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId,
+    UIA_ImageControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_ProgressBarControlTypeId,
+    UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId,
+    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId,
+    UIA_TitleBarControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
 };
+
+use crate::sheet::{cells_in_view, is_sheet, sheet_with_the_keyboard};
 
 /// An app that can't answer an empty message this quickly is in trouble.
 pub const HEALTHY_WITHIN: Duration = Duration::from_millis(250);
@@ -81,6 +84,9 @@ pub struct View {
     /// The same things, for acting on them.
     pub(crate) handles: Vec<IUIAutomationElement>,
     pub(crate) window: HWND,
+    /// Which cells of a sheet in Excel are in view, such as "$A$1:$T$25". They
+    /// aren't among the elements, and can be chosen by their address.
+    pub cells: Option<String>,
     /// False when a limit was reached, so there may be more.
     pub complete: bool,
     pub took: Duration,
@@ -100,6 +106,11 @@ impl View {
         if both_whole && self.elements.len() != other.elements.len() {
             return true;
         }
+        if let (Some(before), Some(now)) = (&self.cells, &other.cells)
+            && before != now
+        {
+            return true;
+        }
         let looks = |e: &Element| (e.kind, e.name.clone(), e.enabled);
         let mut pairs = self.elements.iter().zip(&other.elements);
         pairs.any(|(one, two)| looks(one) != looks(two))
@@ -110,6 +121,7 @@ impl fmt::Debug for View {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("View")
             .field("elements", &self.elements)
+            .field("cells", &self.cells)
             .field("complete", &self.complete)
             .field("took", &self.took)
             .finish_non_exhaustive()
@@ -158,6 +170,7 @@ impl Eyes {
                 UIA_IsOffscreenPropertyId,
                 UIA_IsPasswordPropertyId,
                 UIA_HasKeyboardFocusPropertyId,
+                UIA_ClassNamePropertyId,
             ] {
                 wanted.AddProperty(property)?;
             }
@@ -253,6 +266,7 @@ impl<'a, S: Fn() -> bool> Look<'a, S> {
                 elements: Vec::new(),
                 handles: Vec::new(),
                 window,
+                cells: None,
                 complete: true,
                 took: Duration::ZERO,
             },
@@ -308,8 +322,12 @@ impl<'a, S: Fn() -> bool> Look<'a, S> {
     ) -> Result<Option<Vec<IUIAutomationElement>>, CannotLook> {
         let automation = &self.eyes.automation;
         // SAFETY: a plain call on an object that Windows gave us.
-        let mut next =
-            self.ask(|_, wanted| unsafe { automation.GetFocusedElementBuildCache(wanted) })?;
+        let mut next = self.ask(|_, wanted| unsafe {
+            match sheet_with_the_keyboard(self.view.window) {
+                Some(sheet) => automation.ElementFromHandleBuildCache(sheet, wanted),
+                None => automation.GetFocusedElementBuildCache(wanted),
+            }
+        })?;
         let mut way_up = Vec::new();
         while let Some(element) = next {
             if self.are_same(&element, top) {
@@ -353,6 +371,10 @@ impl<'a, S: Fn() -> bool> Look<'a, S> {
     ) -> Result<(), CannotLook> {
         let mut waiting = VecDeque::from([(outer, index, 0)]);
         while let Some((parent, index, depth)) = waiting.pop_front() {
+            if is_sheet(&parent) {
+                self.view.cells = cells_in_view(self.view.window);
+                continue;
+            }
             if depth >= self.limits.depth {
                 self.view.complete = false;
                 continue;
