@@ -1,5 +1,12 @@
 //! Input that is sent in one go and never leaves anything held down.
 
+/// As the person knows them. Windows can swap the two for left-handed people.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+}
+
 /// One thing to send.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -10,6 +17,13 @@ pub enum Input {
         dx: i32,
         dy: i32,
     },
+    /// Puts the pointer on this spot, in real screen pixels.
+    MoveTo {
+        x: i32,
+        y: i32,
+    },
+    /// Presses the button and lets go of it again.
+    Click(Button),
     /// 120 is one notch. Positive scrolls up.
     Wheel(i32),
     /// 120 is one notch. Positive scrolls right.
@@ -24,6 +38,15 @@ pub enum BadBatch {
     LeavesKeyDown,
     /// A key is released that this batch never pressed, or pressed twice.
     Unmatched,
+    /// It clicks without saying where.
+    ClicksAnywhere,
+}
+
+/// What a batch presses, for letting go of it after a sudden stop.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Pressed {
+    pub keys: Vec<u16>,
+    pub buttons: Vec<Button>,
 }
 
 /// A checked group of inputs. Every key it presses is also released.
@@ -42,6 +65,7 @@ impl Batch {
             return Err(BadBatch::TooLong);
         }
         let mut down = Vec::new();
+        let mut aimed = false;
         for input in &inputs {
             match *input {
                 Input::KeyDown(key) if down.contains(&key) => return Err(BadBatch::Unmatched),
@@ -52,7 +76,10 @@ impl Batch {
                     }
                     None => return Err(BadBatch::Unmatched),
                 },
-                _ => {}
+                Input::MoveTo { .. } => aimed = true,
+                Input::MoveBy { .. } => aimed = false,
+                Input::Click(_) if !aimed => return Err(BadBatch::ClicksAnywhere),
+                Input::Click(_) | Input::Wheel(_) | Input::SideWheel(_) => {}
             }
         }
         if down.is_empty() {
@@ -66,11 +93,17 @@ impl Batch {
         &self.0
     }
 
-    /// Every key this batch presses.
-    pub fn keys(&self) -> impl Iterator<Item = u16> + '_ {
-        self.0.iter().filter_map(|input| match input {
-            Input::KeyDown(key) => Some(*key),
-            _ => None,
-        })
+    pub fn pressed(&self) -> Pressed {
+        let mut pressed = Pressed::default();
+        for input in &self.0 {
+            match *input {
+                Input::KeyDown(key) => pressed.keys.push(key),
+                Input::Click(button) if !pressed.buttons.contains(&button) => {
+                    pressed.buttons.push(button);
+                }
+                _ => {}
+            }
+        }
+        pressed
     }
 }

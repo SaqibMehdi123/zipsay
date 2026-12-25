@@ -9,9 +9,11 @@
 //! 132456  press   50000   Save
 //! 132456  fill    50004   Name    Some text
 //! 132456  down    0       Colours
+//! 132456  click   50029   B2
+//! 132456  wheel down  50028   Grid
 //! ```
 //!
-//! Every answer has how long the look and the action took, in milliseconds.
+//! In a text, `\n` starts a new line. Every answer has how long the look and the action took, in milliseconds.
 
 #[cfg(not(windows))]
 fn main() {
@@ -24,6 +26,7 @@ fn main() {
 
     use zipsay_driver::see::Eyes;
 
+    zipsay_driver::use_real_pixels();
     let eyes = Eyes::open().expect("Windows always has UI Automation");
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
@@ -41,7 +44,14 @@ mod hands {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     use zipsay_driver::act::Towards;
+    use zipsay_driver::batch::{Batch, Button};
+    use zipsay_driver::input;
     use zipsay_driver::see::{Eyes, From, Limits, View};
+
+    /// Here a person starts every command, so nothing else has to allow it.
+    fn send(batch: &Batch) -> bool {
+        input::send(batch, 0x5A49_5053).is_ok()
+    }
 
     fn never() -> bool {
         false
@@ -90,8 +100,14 @@ mod hands {
         let started = Instant::now();
         let result = match command {
             "press" => eyes.press(&view, place, never),
-            "fill" => eyes.set_text(&view, place, parts.next()?, never),
+            "fill" => {
+                let text = parts.next()?.replace("\\n", "\n");
+                eyes.set_text(&view, place, &text, never)
+            }
             "down" => eyes.scroll(&view, place, Towards::Down, never),
+            "click" => eyes.click(&view, place, Button::Left, never, send),
+            "wheel down" => eyes.wheel(&view, place, Towards::Down, never, send),
+            "wheel up" => eyes.wheel(&view, place, Towards::Up, never, send),
             "up" => eyes.scroll(&view, place, Towards::Up, never),
             _ => return None,
         };

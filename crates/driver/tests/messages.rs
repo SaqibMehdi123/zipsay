@@ -1,4 +1,4 @@
-use zipsay_driver::batch::{BadBatch, Batch, Input};
+use zipsay_driver::batch::{BadBatch, Batch, Button, Input};
 use zipsay_driver::protocol::{Control, Outcome, Reply, Request};
 
 const A: u16 = 0x41;
@@ -23,6 +23,34 @@ fn a_batch_can_only_release_what_it_pressed() {
 }
 
 #[test]
+fn a_click_must_say_where() {
+    let click = Input::Click(Button::Left);
+    let there = Input::MoveTo { x: 5, y: 5 };
+    let nudge = Input::MoveBy { dx: 1, dy: 0 };
+    assert_eq!(why(vec![click]), Some(BadBatch::ClicksAnywhere));
+    assert_eq!(why(vec![click, there]), Some(BadBatch::ClicksAnywhere));
+    assert_eq!(
+        why(vec![there, nudge, click]),
+        Some(BadBatch::ClicksAnywhere)
+    );
+    assert_eq!(why(vec![there, click, click]), None);
+}
+
+#[test]
+fn a_batch_knows_what_to_let_go_of() {
+    let batch = Batch::new(vec![
+        Input::KeyDown(A),
+        Input::KeyUp(A),
+        Input::MoveTo { x: 5, y: 5 },
+        Input::Click(Button::Right),
+        Input::Click(Button::Right),
+    ]);
+    let pressed = batch.ok().unwrap().pressed();
+    assert_eq!(pressed.keys, [A]);
+    assert_eq!(pressed.buttons, [Button::Right]);
+}
+
+#[test]
 fn a_batch_is_never_empty_or_huge() {
     assert_eq!(why(vec![]), Some(BadBatch::Empty));
     assert_eq!(why(vec![Input::Wheel(1); Batch::MAX]), None);
@@ -42,6 +70,9 @@ fn messages_arrive_as_they_were_sent() {
         Input::MoveBy { dx: -5, dy: 1920 },
         Input::Wheel(-120),
         Input::SideWheel(120),
+        Input::MoveTo { x: -1920, y: 7 },
+        Input::Click(Button::Left),
+        Input::Click(Button::Right),
     ];
     let request = Request {
         id: 70_000,

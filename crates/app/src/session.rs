@@ -20,7 +20,7 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Pipes::{PIPE_NOWAIT, SetNamedPipeHandleState};
 use windows::Win32::System::Threading::WaitForSingleObject;
-use zipsay_driver::batch::Batch;
+use zipsay_driver::batch::{Batch, Pressed};
 use zipsay_driver::input;
 use zipsay_driver::protocol::{Control, Outcome, Reply, Request};
 use zipsay_guard::Rule;
@@ -89,8 +89,8 @@ pub struct Session {
     control: Mutex<PipeWriter>,
     lane: Mutex<Lane>,
     stopped: Mutex<Receiver<()>>,
-    /// Keys in the batch being sent, written down *before* it is sent.
-    in_flight: Mutex<Vec<u16>>,
+    /// What the batch being sent presses, written down *before* it is sent.
+    in_flight: Mutex<Pressed>,
     stopping: AtomicBool,
     tag: usize,
     /// Ends the driver if Zipsay itself dies.
@@ -176,7 +176,7 @@ impl Session {
                 next_id: 0,
             }),
             stopped: Mutex::new(stopped),
-            in_flight: Mutex::new(Vec::new()),
+            in_flight: Mutex::default(),
             stopping: AtomicBool::new(false),
             tag,
             _job: job,
@@ -202,14 +202,14 @@ impl Session {
         }
         let id = lane.next_id;
         lane.next_id = id.wrapping_add(1);
-        *lock(&self.in_flight) = batch.keys().collect();
+        *lock(&self.in_flight) = batch.pressed();
         let request = Request { id, batch };
         if request.write_to(&mut lane.requests).is_err() {
             return Err(RunError::Stopped);
         }
         match lane.finished.recv_timeout(STUCK_AFTER) {
             Ok((answered, outcome)) if answered == id => {
-                lock(&self.in_flight).clear();
+                *lock(&self.in_flight) = Pressed::default();
                 Ok(outcome)
             }
             Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => Err(RunError::Stuck),

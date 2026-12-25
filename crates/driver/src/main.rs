@@ -49,6 +49,7 @@ mod host {
     }
 
     pub fn run() -> ExitCode {
+        zipsay_driver::use_real_pixels();
         let arguments: Vec<usize> = std::env::args()
             .skip(1)
             .filter_map(|argument| argument.parse().ok())

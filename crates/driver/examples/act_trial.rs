@@ -3,6 +3,7 @@
 //! `cargo run -p zipsay-driver --example act_trial` opens a small test app. Some
 //! of its controls behave, and some don't. Every result is checked a second way,
 //! by asking the control itself instead of the accessibility tools we used.
+//! It also uses the mouse for a moment, so please keep your hands off it.
 //! Add a number to change how often the good ones are used (30).
 
 #[cfg(windows)]
@@ -65,7 +66,7 @@ mod app {
         MessageBoxW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SendMessageW, SetTimer,
         SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
         WM_DESTROY, WM_GETOBJECT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE,
-        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+        WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
     };
     use windows::core::{BOOL, BSTR, Error, HSTRING, IUnknown, PCWSTR, Result, implement, w};
 
@@ -313,7 +314,8 @@ mod app {
                 ..Default::default()
             });
             let window = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                // On top, so that the mouse can reach it.
+                WS_EX_TOPMOST,
                 w!("ZipsayControls"),
                 TITLE,
                 WS_OVERLAPPEDWINDOW,
@@ -400,11 +402,14 @@ mod trial {
 
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BM_GETCHECK, FindWindowW, GetDlgItem, GetWindowThreadProcessId, LB_GETTOPINDEX,
-        PostMessageW, SendMessageW, WM_CLOSE, WM_GETTEXT, WM_SETTEXT,
+        BM_GETCHECK, FindWindowW, GetDlgItem, GetWindowThreadProcessId, HWND_TOPMOST,
+        LB_GETTOPINDEX, PostMessageW, SWP_NOACTIVATE, SendMessageW, SetWindowPos, WM_CLOSE,
+        WM_GETTEXT, WM_SETTEXT,
     };
-    use windows::core::HSTRING;
+    use windows::core::{HSTRING, w};
     use zipsay_driver::act::{CannotAct, Proof, Towards};
+    use zipsay_driver::batch::{Batch, Button};
+    use zipsay_driver::input;
     use zipsay_driver::see::{Eyes, From, Limits, View};
 
     use super::{app, id};
@@ -588,6 +593,8 @@ mod trial {
             let empty = self.app.text(id::PASSWORD).is_empty();
             self.check("the password box is still empty", empty, true);
 
+            self.with_the_mouse();
+
             // It becomes another button between looking and pressing.
             let label = self.app.text(id::RESULT);
             let view = self.look();
@@ -617,6 +624,65 @@ mod trial {
             self.check("it's really the top", top, 0);
         }
 
+        fn with_the_mouse(&mut self) {
+            const LIST: i32 = 50008;
+            let send = |batch: &Batch| input::send(batch, 0x5A49_5053).is_ok();
+            for _ in 0..5 {
+                let before = self.app.text(id::RESULT);
+                let view = self.look();
+                let count = Self::place(&view, "Count", &[]);
+                let clicked = self.eyes.click(&view, count, Button::Left, never, send);
+                self.check("a click", clicked, Ok(Proof::SomethingChanged));
+                let after = self.app.text(id::RESULT);
+                self.check("it was clicked", after != before, true);
+            }
+            let before = self.app.ask(id::TICK, BM_GETCHECK, 0, 0);
+            let view = self.look();
+            let tick = Self::place(&view, "Tick", &[]);
+            let ticked = self.eyes.click(&view, tick, Button::Left, never, send);
+            self.check("a click on a tick box", ticked, Ok(Proof::Seen));
+            let after = self.app.ask(id::TICK, BM_GETCHECK, 0, 0);
+            self.check("it's ticked", after, 1 - before);
+
+            for (towards, lower) in [(Towards::Up, false), (Towards::Down, true)] {
+                let before = self.app.ask(id::LIST, LB_GETTOPINDEX, 0, 0);
+                let view = self.look();
+                let list = view.elements.iter().position(|e| e.kind.0 == LIST);
+                let list = list.expect("the list is there");
+                let turned = self.eyes.wheel(&view, list, towards, never, send);
+                self.check("the wheel", turned, Ok(Proof::SomethingChanged));
+                let after = self.app.ask(id::LIST, LB_GETTOPINDEX, 0, 0);
+                self.check(
+                    "the list moved",
+                    (after != before, after > before),
+                    (true, lower),
+                );
+            }
+
+            // Another window moves over the button.
+            let before = self.app.text(id::RESULT);
+            let view = self.look();
+            let count = Self::place(&view, "Count", &[]);
+            let area = view.elements[count].area;
+            // SAFETY: only moves the test app's own little window.
+            let moved = unsafe {
+                FindWindowW(w!("STATIC"), w!("Menu")).and_then(|menu| {
+                    let (width, height) = (area.right - area.left, area.bottom - area.top);
+                    let flags = SWP_NOACTIVATE;
+                    let on_top = Some(HWND_TOPMOST);
+                    SetWindowPos(menu, on_top, area.left, area.top, width, height, flags)
+                })
+            };
+            self.check("the cover was moved", moved.is_ok(), true);
+            let covered = self.eyes.click(&view, count, Button::Left, never, send);
+            self.check("a covered button", covered, Err(CannotAct::Covered));
+            let same = self.app.text(id::RESULT);
+            self.check("it wasn't clicked", same, before);
+            let grey = Self::place(&view, "Grey", &[]);
+            let grey = self.eyes.click(&view, grey, Button::Left, never, send);
+            self.check("a click on a grey button", grey, Err(CannotAct::Disabled));
+        }
+
         fn opens_a_dialog(&mut self, name: &str) {
             let view = self.look();
             let count = Self::place(&view, "Count", &[]);
@@ -639,6 +705,7 @@ mod trial {
     }
 
     pub fn run() -> ExitCode {
+        zipsay_driver::use_real_pixels();
         let mut trial = Trial {
             eyes: Eyes::open().expect("Windows always has UI Automation"),
             app: App::start(),

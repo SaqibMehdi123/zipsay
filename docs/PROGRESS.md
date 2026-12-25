@@ -29,14 +29,15 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - The windows, each with a trial: the [command bar](../crates/app/examples/bar_trial.rs), the [approval window](../crates/app/examples/approval_trial.rs), and the [status line and the frame](../crates/app/examples/status_trial.rs) around what's about to be used
 - Reading what's in a window, with a [trial](../crates/driver/examples/see_trial.rs) that checks the app still works afterwards
 - Pressing, filling in and scrolling, with a [trial](../crates/driver/examples/act_trial.rs) full of badly behaved buttons and boxes
+- Clicking and scrolling with the mouse, with a [trial](../crates/app/examples/click_trial.rs) that checks every click lands on the right pixel
 - Automatic checks on every change: formatting, tests on Windows and Linux, licences and known vulnerabilities. Mac is checked once a week
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Prototype: clicking and scrolling with the mouse, for apps where the other ways don't work
+- The driver decision: comparing our own with an existing library in five apps
 
 **Next**
-- The driver decision: compare ours with an existing library in five apps
+- Typing with the keyboard, for boxes that can't be filled in directly, such as cells in Excel
 - A settings window, once there is something to set
 
 ## Decisions
@@ -141,12 +142,19 @@ The pause on the largest page is Chrome preparing it for accessibility tools. It
 | Chrome | Pressing, ticking, filling in and scrolling: 165 of 165 worked |
 | Explorer | Choosing a file, opening a menu, scrolling and searching: 34 of 34 worked |
 | Settings | Opening pages, scrolling and searching: 48 of 48 worked |
-| Excel | Choosing cells and changing the view: 20 of 20 worked. Scrolling and filling in cells need the mouse and keyboard |
+| Notepad | Filling in, opening menus and scrolling: 72 of 72 worked |
+| Excel | Choosing cells, changing the view, and clicking and scrolling with the mouse: 100 of 100 worked. Filling in cells needs the keyboard, which comes later |
 
 **Excel's cells pretend:** they accept a text and give it back when asked, but it never reaches the sheet. So we only fill in real text boxes this way.
 **Watch out:** once, a check in Chrome took 5 seconds instead of 1. We couldn't make it happen again. The first look at an app that has just opened also shows very little.
-**Not tested yet:** Notepad.
+Once, Notepad said it was already scrolled to the end when it wasn't. That didn't come back in 41 more tries.
 **Cost:** a button can do anything, so often we can only say that something changed after the press.
+
+### 18. The mouse is the last resort
+**Why:** using the mouse moves your pointer, and a click lands on whatever is there. So we only use it where nothing else works, such as scrolling in Excel. Every click says where it goes, presses and lets go in one step, and is only sent if the right thing is on top at that spot. It never goes to Zipsay's own windows, so it can't press Yes or Stop for you.
+**Tested:** 40 of 40 clicks on a small test window landed on the exact pixel, and clicks on our own window were refused. With either of those two checks switched off, the trials fail.
+**Not tested yet:** screens with different scaling side by side.
+**Cost:** your pointer moves while Zipsay works in some apps.
 
 ## Still open
 

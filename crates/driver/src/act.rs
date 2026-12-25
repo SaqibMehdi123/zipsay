@@ -4,7 +4,7 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows::Win32::UI::Accessibility::{
     ExpandCollapseState_Collapsed, ExpandCollapseState_LeafNode, IUIAutomationElement,
     IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationScrollPattern,
@@ -17,11 +17,13 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+    EnumThreadWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
+    IsWindowVisible, WindowFromPoint,
 };
 use windows::core::{BOOL, BSTR, Error, Interface};
 
-use crate::see::{CannotLook, Eyes, From, Limits, View, describe, is_healthy};
+use crate::batch::{Batch, Button, Input};
+use crate::see::{CannotLook, Element, Eyes, From, Limits, View, describe, is_healthy};
 
 /// How long we wait for a result to show.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -51,6 +53,8 @@ pub enum CannotAct {
     Secret,
     /// It can't do this. The mouse or keyboard may still work.
     Unsupported,
+    /// Something else is on top of it, so a click would land there.
+    Covered,
     /// It is already scrolled all the way.
     AtTheEnd,
     NotAnswering,
@@ -118,6 +122,21 @@ fn wait_for(
     }
 }
 
+fn point_and(
+    spot: POINT,
+    action: Input,
+    send: impl FnOnce(&Batch) -> bool,
+) -> Result<(), CannotAct> {
+    let (x, y) = (spot.x, spot.y);
+    let batch = Batch::new(vec![Input::MoveTo { x, y }, action]);
+    let batch = batch.map_err(|_| CannotAct::Refused)?;
+    if send(&batch) {
+        Ok(())
+    } else {
+        Err(CannotAct::Refused)
+    }
+}
+
 fn proof(seen: bool) -> Proof {
     if seen { Proof::Seen } else { Proof::Nothing }
 }
@@ -142,6 +161,49 @@ fn windows_beside(window: HWND) -> Vec<usize> {
     }
     list.sort_unstable();
     list
+}
+
+/// Looks for signs outside the window's own content: a dialog, a menu, or
+/// another window coming to the front.
+fn window_signs(window: HWND) -> impl FnMut() -> Option<Proof> {
+    // SAFETY: only asks about windows.
+    let in_front = unsafe { GetForegroundWindow() };
+    let beside = windows_beside(window);
+    move || {
+        // SAFETY: as above.
+        let (enabled, now) = unsafe { (IsWindowEnabled(window), GetForegroundWindow()) };
+        // A dialog switches off the window behind it.
+        let dialog = !enabled.as_bool();
+        // Many menus are small windows that never come to the front.
+        let menu = windows_beside(window) != beside;
+        // Pressing something can bring its own window to the front. That
+        // doesn't show that the press did anything.
+        let other = now != in_front && now != window && !now.is_invalid();
+        (dialog || menu || other).then_some(Proof::SomethingChanged)
+    }
+}
+
+/// Whether two things have the same kind, name and place on the screen.
+fn looks_the_same(one: &Element, other: &Element) -> bool {
+    one.kind == other.kind && one.name == other.name && one.area == other.area
+}
+
+/// Whether it is ticked, chosen and open, as far as it can be.
+fn condition(it: &IUIAutomationElement) -> [Option<i32>; 3] {
+    let tick: Option<IUIAutomationTogglePattern> = ability(it, UIA_TogglePatternId);
+    let item: Option<IUIAutomationSelectionItemPattern> = ability(it, UIA_SelectionItemPatternId);
+    let menu: Option<IUIAutomationExpandCollapsePattern> = ability(it, UIA_ExpandCollapsePatternId);
+    // SAFETY: plain calls on objects that Windows gave us.
+    unsafe {
+        [
+            tick.and_then(|tick| tick.CurrentToggleState().ok())
+                .map(|state| state.0),
+            item.and_then(|item| item.CurrentIsSelected().ok())
+                .map(|state| state.0),
+            menu.and_then(|menu| menu.CurrentExpandCollapseState().ok())
+                .map(|state| state.0),
+        ]
+    }
 }
 
 /// Only real text boxes. A cell in Excel takes the text and even gives it back
@@ -218,23 +280,9 @@ impl Eyes {
                 return wait_for(&stopped, chosen).map(proof);
             }
             if let Some(button) = ability::<IUIAutomationInvokePattern>(&it, UIA_InvokePatternId) {
-                let in_front = GetForegroundWindow();
-                let windows = windows_beside(view.window);
+                let signs = window_signs(view.window);
                 unless_busy(button.Invoke())?;
-                return self.look_for_change(view, which, &stopped, || {
-                    // A dialog switches off the window behind it.
-                    if !IsWindowEnabled(view.window).as_bool() {
-                        return true;
-                    }
-                    // Many menus are small windows that never come to the front.
-                    if windows_beside(view.window) != windows {
-                        return true;
-                    }
-                    // Pressing it can bring its own window to the front. That
-                    // doesn't show that the press did anything.
-                    let now = GetForegroundWindow();
-                    now != in_front && now != view.window && !now.is_invalid()
-                });
+                return self.look_for_change(view, which, &stopped, signs);
             }
             let menu: Option<IUIAutomationExpandCollapsePattern> =
                 ability(&it, UIA_ExpandCollapsePatternId);
@@ -264,32 +312,154 @@ impl Eyes {
         before: &View,
         which: usize,
         stopped: &impl Fn() -> bool,
-        mut quick_sign: impl FnMut() -> bool,
+        mut quick_sign: impl FnMut() -> Option<Proof>,
     ) -> Result<Proof, CannotAct> {
         let started = Instant::now();
         while started.elapsed() < PATIENCE {
             if stopped() {
                 return Err(CannotAct::Stopped);
             }
-            let changed = quick_sign()
-                || match self.still_the_same(before, which, stopped) {
-                    // A dialog may have made it unavailable, or closed it.
-                    Err(CannotAct::Gone | CannotAct::Changed | CannotAct::Disabled) => true,
-                    Err(error) => return Err(error),
-                    Ok(_) => {
-                        match self.look(before.window, From::Top, &Limits::default(), stopped) {
-                            Ok(now) => now.differs_from(before),
-                            Err(CannotLook::Gone) => true,
-                            Err(error) => return Err(error.into()),
-                        }
-                    }
-                };
+            if let Some(proof) = quick_sign() {
+                return Ok(proof);
+            }
+            let changed = match self.still_the_same(before, which, stopped) {
+                // A dialog may have made it unavailable, or closed it.
+                Err(CannotAct::Gone | CannotAct::Changed | CannotAct::Disabled) => true,
+                Err(error @ (CannotAct::Stopped | CannotAct::NotAnswering)) => return Err(error),
+                // We have acted already, so any other problem only means that we
+                // must look again. Excel often has one right after scrolling.
+                _ => match self.look(before.window, From::Top, &Limits::default(), stopped) {
+                    Ok(now) => now.differs_from(before),
+                    Err(CannotLook::Gone) => true,
+                    Err(CannotLook::Refused) => false,
+                    Err(error) => return Err(error.into()),
+                },
+            };
             if changed {
                 return Ok(Proof::SomethingChanged);
             }
             sleep(LOOK_AGAIN);
         }
         Ok(Proof::Nothing)
+    }
+
+    /// Finds a spot on it that nothing else covers.
+    fn aim(&self, view: &View, it: &IUIAutomationElement) -> Result<POINT, CannotAct> {
+        let mut spot = POINT::default();
+        // SAFETY: plain calls on objects that Windows gave us, and `spot` is
+        // valid for writing.
+        unsafe {
+            let known = it.GetClickablePoint(&mut spot);
+            if !known.is_ok_and(|yes| yes.as_bool()) {
+                let area = it.CachedBoundingRectangle().map_err(|e| why(&e))?;
+                if area.right <= area.left || area.bottom <= area.top {
+                    return Err(CannotAct::Unsupported);
+                }
+                spot.x = area.left + (area.right - area.left) / 2;
+                spot.y = area.top + (area.bottom - area.top) / 2;
+            }
+            let owner = GetAncestor(WindowFromPoint(spot), GA_ROOT);
+            if owner != GetAncestor(view.window, GA_ROOT) {
+                return Err(CannotAct::Covered);
+            }
+        }
+        let wanted = describe(it, None);
+        let is_it = |there: &IUIAutomationElement| {
+            // SAFETY: a plain call on objects that Windows gave us.
+            let same = unsafe { self.automation.CompareElements(there, it) };
+            // Excel often makes new objects for the same cells.
+            same.is_ok_and(|same| same.as_bool()) || looks_the_same(&describe(there, None), &wanted)
+        };
+        match self.at(spot, is_it) {
+            Some(_) => Ok(spot),
+            None => Err(CannotAct::Covered),
+        }
+    }
+
+    /// What is at this spot, or the closest thing around it that fits. The spot
+    /// itself may belong to a part of it, such as the text on a button.
+    fn at(
+        &self,
+        spot: POINT,
+        fits: impl Fn(&IUIAutomationElement) -> bool,
+    ) -> Option<IUIAutomationElement> {
+        // SAFETY: plain calls on objects that Windows gave us.
+        unsafe {
+            let there = self
+                .automation
+                .ElementFromPointBuildCache(spot, &self.wanted);
+            let mut there = there.ok()?;
+            for _ in 0..Limits::default().depth {
+                if fits(&there) {
+                    return Some(there);
+                }
+                let around = self.walker.GetParentElementBuildCache(&there, &self.wanted);
+                there = around.ok()?;
+            }
+        }
+        None
+    }
+
+    /// Clicks on it with the mouse. `send` passes the click on, if that is still
+    /// allowed. `view` must have begun at the top.
+    pub fn click(
+        &self,
+        view: &View,
+        which: usize,
+        button: Button,
+        stopped: impl Fn() -> bool,
+        send: impl FnOnce(&Batch) -> bool,
+    ) -> Result<Proof, CannotAct> {
+        let it = self.still_the_same(view, which, &stopped)?;
+        let before = condition(&it);
+        let mut signs = window_signs(view.window);
+        let spot = self.aim(view, &it)?;
+        point_and(spot, Input::Click(button), send)?;
+        self.look_for_change(view, which, &stopped, || {
+            if condition(&it) != before {
+                Some(Proof::Seen)
+            } else {
+                signs()
+            }
+        })
+    }
+
+    /// Turns the mouse wheel on it, for things that [`Eyes::scroll`] can't move.
+    pub fn wheel(
+        &self,
+        view: &View,
+        which: usize,
+        towards: Towards,
+        stopped: impl Fn() -> bool,
+        send: impl FnOnce(&Batch) -> bool,
+    ) -> Result<Proof, CannotAct> {
+        let it = self.still_the_same(view, which, &stopped)?;
+        let spot = self.aim(view, &it)?;
+        let notches = match towards {
+            Towards::Up => 3,
+            Towards::Down => -3,
+        };
+        // The whole window may take too long to read as far as this.
+        let before = self.glimpse(view.window, &it, &stopped)?;
+        // That is only the beginning of a long list, so also look under the pointer.
+        let under = |spot| self.at(spot, |_| true).map(|there| describe(&there, None));
+        let under_before = under(spot);
+        point_and(spot, Input::Wheel(notches * 120), send)?;
+        let old = &view.elements[which];
+        self.look_for_change(view, which, &stopped, || {
+            if let (Some(before), Some(now)) = (&under_before, under(spot))
+                && !looks_the_same(before, &now)
+            {
+                return Some(Proof::SomethingChanged);
+            }
+            // Excel makes a new grid when it scrolls, so find it again.
+            let now = self.at(spot, |there| {
+                let there = describe(there, None);
+                there.kind == old.kind && there.name == old.name
+            })?;
+            let now = self.glimpse(view.window, &now, &stopped).ok()?;
+            now.differs_from(&before).then_some(Proof::SomethingChanged)
+        })
     }
 
     /// Replaces everything in a text box. It doesn't press Enter.

@@ -69,6 +69,9 @@ jobs:
       - name: Press, fill in and scroll, and notice when it didn't work
         if: runner.os == 'Windows'
         run: ./target/debug/examples/act_trial.exe
+      - name: Click on the right pixel, also with swapped mouse buttons
+        if: runner.os == 'Windows'
+        run: ./target/debug/examples/click_trial.exe swapped
 
   dependencies:
     name: Licences and known vulnerabilities

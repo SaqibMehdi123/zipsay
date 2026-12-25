@@ -180,19 +180,7 @@ impl Eyes {
     ) -> Result<View, CannotLook> {
         let started = Instant::now();
         is_healthy(window)?;
-        let mut look = Look {
-            eyes: self,
-            limits,
-            stopped,
-            started,
-            view: View {
-                elements: Vec::new(),
-                handles: Vec::new(),
-                window,
-                complete: true,
-                took: Duration::ZERO,
-            },
-        };
+        let mut look = Look::new(self, window, limits, stopped);
         // SAFETY: plain calls on objects that Windows gave us. A window that is
         // gone only leads to an error.
         let top = unsafe {
@@ -215,6 +203,25 @@ impl Eyes {
         look.view.took = started.elapsed();
         Ok(look.view)
     }
+
+    /// Reads only the beginning of what is inside one thing.
+    pub(crate) fn glimpse(
+        &self,
+        window: HWND,
+        inside: &IUIAutomationElement,
+        stopped: impl Fn() -> bool,
+    ) -> Result<View, CannotLook> {
+        let limits = Limits {
+            time: Duration::from_millis(150),
+            elements: 60,
+            ..Limits::default()
+        };
+        is_healthy(window)?;
+        let mut look = Look::new(self, window, &limits, stopped);
+        look.add(inside, None);
+        look.inside(inside.clone(), 0, None)?;
+        Ok(look.view)
+    }
 }
 
 /// Where to begin.
@@ -235,7 +242,23 @@ struct Look<'a, S> {
     view: View,
 }
 
-impl<S: Fn() -> bool> Look<'_, S> {
+impl<'a, S: Fn() -> bool> Look<'a, S> {
+    fn new(eyes: &'a Eyes, window: HWND, limits: &'a Limits, stopped: S) -> Self {
+        Self {
+            eyes,
+            limits,
+            stopped,
+            started: Instant::now(),
+            view: View {
+                elements: Vec::new(),
+                handles: Vec::new(),
+                window,
+                complete: true,
+                took: Duration::ZERO,
+            },
+        }
+    }
+
     /// True when there is no room or time for more.
     fn is_over(&mut self) -> Result<bool, CannotLook> {
         if (self.stopped)() {

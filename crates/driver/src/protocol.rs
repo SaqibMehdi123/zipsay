@@ -6,7 +6,7 @@
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
-use crate::batch::{Batch, Input};
+use crate::batch::{Batch, Button, Input};
 
 /// How long the driver may act after each permission.
 pub const LEASE: Duration = Duration::from_millis(250);
@@ -90,6 +90,9 @@ impl Request {
                 Input::MoveBy { dx, dy } => (3, dx, dy),
                 Input::Wheel(amount) => (4, amount, 0),
                 Input::SideWheel(amount) => (5, amount, 0),
+                Input::MoveTo { x, y } => (6, x, y),
+                Input::Click(Button::Left) => (7, 0, 0),
+                Input::Click(Button::Right) => (8, 0, 0),
             };
             bytes.push(kind);
             bytes.extend(a.to_le_bytes());
@@ -115,6 +118,9 @@ impl Request {
                 3 => Input::MoveBy { dx: a, dy: b },
                 4 => Input::Wheel(a),
                 5 => Input::SideWheel(a),
+                6 => Input::MoveTo { x: a, y: b },
+                7 => Input::Click(Button::Left),
+                8 => Input::Click(Button::Right),
                 _ => return Err(bad("unknown input")),
             });
         }

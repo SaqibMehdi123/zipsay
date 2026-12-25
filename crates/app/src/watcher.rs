@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint,
 };
-use zipsay_driver::batch::{Batch, Input};
+use zipsay_driver::batch::{self, Batch, Input};
 use zipsay_guard::{
     Button, Detector, Event, Held, Key, Kind, Millis, Point, Settings, Source, State, Tag,
 };
@@ -170,7 +170,7 @@ fn mouse_kind(message: u32, info: &MSLLHOOKSTRUCT) -> Option<Kind> {
 }
 
 /// What an input will look like when it comes back to us.
-fn announced(input: Input) -> Option<Kind> {
+fn announced(input: Input) -> Vec<Kind> {
     // Windows reports plain Shift, Ctrl and Alt as the left ones.
     let as_reported = |key| match key {
         0x10 => Key(0xA0),
@@ -179,14 +179,39 @@ fn announced(input: Input) -> Option<Kind> {
         key => Key(key),
     };
     match input {
-        Input::KeyDown(key) => Some(Kind::KeyDown(as_reported(key))),
-        Input::KeyUp(key) => Some(Kind::KeyUp(as_reported(key))),
-        Input::Wheel(amount) => Some(Kind::Wheel(amount)),
-        Input::SideWheel(amount) => Some(Kind::SideWheel(amount)),
+        Input::KeyDown(key) => vec![Kind::KeyDown(as_reported(key))],
+        Input::KeyUp(key) => vec![Kind::KeyUp(as_reported(key))],
+        Input::Click(button) => {
+            let button = match button {
+                batch::Button::Left => Button::Left,
+                batch::Button::Right => Button::Right,
+            };
+            vec![Kind::ButtonDown(button), Kind::ButtonUp(button)]
+        }
+        Input::Wheel(amount) => vec![Kind::Wheel(amount)],
+        Input::SideWheel(amount) => vec![Kind::SideWheel(amount)],
         // We don't know where the pointer will end up, because Windows may
-        // speed it up. The tag has to be enough here.
-        Input::MoveBy { .. } => None,
+        // speed it up, or whether it moves at all. The tag has to be enough.
+        Input::MoveBy { .. } | Input::MoveTo { .. } => vec![],
     }
+}
+
+/// Whether the mouse would touch one of our own windows.
+fn points_at_ours(batch: &Batch) -> bool {
+    let mut pointer = POINT::default();
+    // SAFETY: `pointer` is valid for writing.
+    let _ = unsafe { GetPhysicalCursorPos(&mut pointer) };
+    batch.inputs().iter().any(|input| match *input {
+        Input::MoveTo { x, y } => {
+            pointer = POINT { x, y };
+            false
+        }
+        Input::Click(_) | Input::Wheel(_) | Input::SideWheel(_) => {
+            // SAFETY: only asks which window is there.
+            is_ours(unsafe { WindowFromPoint(pointer) })
+        }
+        _ => false,
+    })
 }
 
 /// What must be seen before a batch counts as noticed.
@@ -239,8 +264,8 @@ impl Watcher {
     /// Checks that nothing stands in the way, and announces what is coming.
     pub fn announce(&self, batch: &Batch) -> Result<Announced, State> {
         // SAFETY: only asks which window is in front.
-        if is_ours(unsafe { GetForegroundWindow() }) {
-            // Zipsay must never type into its own windows.
+        if is_ours(unsafe { GetForegroundWindow() }) || points_at_ours(batch) {
+            // Zipsay must never type into or click on its own windows.
             return Err(State::Hold);
         }
         let now = self.shared.now();
@@ -251,7 +276,7 @@ impl Watcher {
             self.shared.tell(state, false);
             return Err(state);
         }
-        let coming = batch.inputs().iter().filter_map(|input| announced(*input));
+        let coming = batch.inputs().iter().flat_map(|input| announced(*input));
         let mut wanted = detector.recognised();
         for kind in coming {
             detector.expect(now, kind);
