@@ -13,7 +13,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_CONTROLTYPE_ID, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId,
     UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_TIMEOUT, UIA_EditControlTypeId,
     UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_PATTERN_ID, UIA_ScrollPatternId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_ScrollPatternNoScroll, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -27,6 +27,8 @@ use crate::see::{CannotLook, Element, Eyes, From, Limits, View, describe, is_hea
 
 /// How long we wait for a result to show.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// Long enough for a scroll that works, which takes 10 to 60 ms.
+const SOON: Duration = Duration::from_millis(250);
 const LOOK_AGAIN: Duration = Duration::from_millis(15);
 
 /// What we saw afterwards.
@@ -105,6 +107,7 @@ fn ability<T: Interface>(element: &IUIAutomationElement, id: UIA_PATTERN_ID) -> 
 /// Asks until the answer is yes, we run out of patience, or we're stopped.
 fn wait_for(
     stopped: &impl Fn() -> bool,
+    patience: Duration,
     mut seen: impl FnMut() -> bool,
 ) -> Result<bool, CannotAct> {
     let started = Instant::now();
@@ -115,7 +118,7 @@ fn wait_for(
         if stopped() {
             return Err(CannotAct::Stopped);
         }
-        if started.elapsed() >= PATIENCE {
+        if started.elapsed() >= patience {
             return Ok(false);
         }
         sleep(LOOK_AGAIN);
@@ -270,14 +273,14 @@ impl Eyes {
                 let before = tick.CurrentToggleState().map_err(|e| why(&e))?;
                 unless_busy(tick.Toggle())?;
                 let changed = || tick.CurrentToggleState().is_ok_and(|now| now != before);
-                return wait_for(&stopped, changed).map(proof);
+                return wait_for(&stopped, PATIENCE, changed).map(proof);
             }
             let item: Option<IUIAutomationSelectionItemPattern> =
                 ability(&it, UIA_SelectionItemPatternId);
             if let Some(item) = item {
                 unless_busy(item.Select())?;
                 let chosen = || item.CurrentIsSelected().is_ok_and(|yes| yes.as_bool());
-                return wait_for(&stopped, chosen).map(proof);
+                return wait_for(&stopped, PATIENCE, chosen).map(proof);
             }
             if let Some(button) = ability::<IUIAutomationInvokePattern>(&it, UIA_InvokePatternId) {
                 let signs = window_signs(view.window);
@@ -300,7 +303,7 @@ impl Eyes {
                     let now = menu.CurrentExpandCollapseState();
                     now.is_ok_and(|now| now != before)
                 };
-                return wait_for(&stopped, changed).map(proof);
+                return wait_for(&stopped, PATIENCE, changed).map(proof);
             }
         }
         Err(CannotAct::Unsupported)
@@ -487,7 +490,7 @@ impl Eyes {
                 let now = value.CurrentValue();
                 now.is_ok_and(|now| plain_lines(&String::from_utf16_lossy(&now)) == wanted)
             };
-            wait_for(&stopped, holds_it).map(proof)
+            wait_for(&stopped, PATIENCE, holds_it).map(proof)
         }
     }
 
@@ -540,7 +543,30 @@ impl Eyes {
                     Towards::Down => now > before,
                 })
             };
-            wait_for(&stopped, moved).map(proof)
+            if wait_for(&stopped, SOON, moved)? {
+                return Ok(Proof::Seen);
+            }
+            // Notepad sometimes ignores the first request. Now we ask for an exact
+            // place, so that a first request that was only slow isn't added to it.
+            if let Ok(shown) = area.CurrentVerticalViewSize() {
+                let there = a_page_on(before, shown, towards);
+                unless_busy(area.SetScrollPercent(UIA_ScrollPatternNoScroll, there))?;
+            }
+            wait_for(&stopped, PATIENCE, moved).map(proof)
         }
+    }
+}
+
+/// Where one page further is, in percent. `shown` is how much of the whole is
+/// visible, also in percent. A little of the old page stays in view.
+fn a_page_on(before: f64, shown: f64, towards: Towards) -> f64 {
+    let page = if shown > 0.0 && shown < 100.0 {
+        90.0 * shown / (100.0 - shown)
+    } else {
+        100.0
+    };
+    match towards {
+        Towards::Up => (before - page).max(0.0),
+        Towards::Down => (before + page).min(100.0),
     }
 }

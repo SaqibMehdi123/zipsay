@@ -1,6 +1,6 @@
 # Progress
 
-Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no app yet.
+Last updated: 26 December 2026. Current phase: **1, prototypes**. There is no app yet.
 
 ## Where we are
 
@@ -30,14 +30,15 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - Reading what's in a window, with a [trial](../crates/driver/examples/see_trial.rs) that checks the app still works afterwards
 - Pressing, filling in and scrolling, with a [trial](../crates/driver/examples/act_trial.rs) full of badly behaved buttons and boxes
 - Clicking and scrolling with the mouse, with a [trial](../crates/app/examples/click_trial.rs) that checks every click lands on the right pixel
+- The driver decision: we measured our own against an existing one in five apps, and [kept ours](#19-keep-our-own-driver)
 - Automatic checks on every change: formatting, tests on Windows and Linux, licences and known vulnerabilities. Mac is checked once a week
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- The driver decision: comparing our own with an existing library in five apps
+- Typing with the keyboard, for boxes that can't be filled in directly, such as cells in Excel
 
 **Next**
-- Typing with the keyboard, for boxes that can't be filled in directly, such as cells in Excel
+- Getting read, act and read again under half a second in Excel, Chrome and Explorer too
 - A settings window, once there is something to set
 
 ## Decisions
@@ -147,7 +148,7 @@ The pause on the largest page is Chrome preparing it for accessibility tools. It
 
 **Excel's cells pretend:** they accept a text and give it back when asked, but it never reaches the sheet. So we only fill in real text boxes this way.
 **Watch out:** once, a check in Chrome took 5 seconds instead of 1. We couldn't make it happen again. The first look at an app that has just opened also shows very little.
-Once, Notepad said it was already scrolled to the end when it wasn't. That didn't come back in 33 more tries.
+Notepad sometimes ignores the first request to scroll. If nothing moves within a quarter of a second, we now ask for the exact place one page further. That can't add a second page to a scroll that was only slow. The test app has a page that does the same.
 **Cost:** a button can do anything, so often we can only say that something changed after the press.
 
 ### 18. The mouse is the last resort
@@ -156,11 +157,29 @@ Once, Notepad said it was already scrolled to the end when it wasn't. That didn'
 **Not tested yet:** screens with different scaling side by side.
 **Cost:** your pointer moves while Zipsay works in some apps.
 
+### 19. Keep our own driver
+**Why:** before building on our own screen control code, we compared it with [Cua Driver](https://github.com/trycua/cua) 0.86.0, a well-known open-source one. The rules were set beforehand: ours had to be at least as accurate, and Paint had to survive being read. Otherwise we'd switch.
+**Tested:** the same actions in the same five apps, on the same 8 GB laptop, taking turns. Each action ran 30 times, except searching in Explorer, which ran 15 times. A separate check decided whether it really happened. The times cover reading the window, acting, and reading it again.
+
+| App | Worked: ours | Worked: Cua | Middle time: ours | Middle time: Cua | 95% within: ours | 95% within: Cua |
+|---|---|---|---|---|---|---|
+| Settings | 120 of 120 | 115 of 120 | 0.24 s | 0.40 s | 0.30 s | 0.50 s |
+| Notepad | 120 of 120 | 120 of 120 | 0.28 s | 0.47 s | 0.36 s | 0.52 s |
+| Chrome | 150 of 150 | 150 of 150 | 0.40 s | 0.82 s | 0.59 s | 1.05 s |
+| Explorer | 135 of 135 | 135 of 135 | 0.44 s | 0.76 s | 0.53 s | 0.82 s |
+| Excel | 150 of 150 | 150 of 150 | 0.60 s | 1.40 s | 0.84 s | 1.91 s |
+
+Paint kept answering with both. With nobody at the computer, ours never thought that a person had taken over.
+**What we missed:** we wanted 95% of these under half a second. Chrome, Explorer and Excel are still above that.
+**What the comparison taught us:** in Notepad, ours first got 116 of 120, because of the ignored scroll described above. The table shows the runs after that fix.
+**To be fair:** we wrote the test, and it was made for our driver first. Cua had its pointer animation, usage reporting and update check switched off, and we used the way of acting that worked best for it in each app. It also does things ours doesn't, such as working on a Mac or in a minimised window. These numbers say nothing about those. Except for Chrome, the times are the middle of several rounds.
+**Another reason:** on Windows, Cua's clicks and key presses carry no mark, so we couldn't tell them from yours. Stopping the moment you take over depends on that.
+**Cost:** we have to handle every odd app ourselves.
+
 ## Still open
 
 | Question | How we'll settle it |
 |---|---|
-| Our own screen control code, or an existing library? | We plan to write our own, then measure both on Windows |
 | Can our tests build on [Windows Agent Arena](https://github.com/microsoft/WindowsAgentArena)? | Look at it before writing our own |
 | How do we avoid Windows warnings on early versions? | Check which signing options are open to a new project |
 | How fast is it on an 8 GB laptop? | Measure it. Until then we publish no speed claims |

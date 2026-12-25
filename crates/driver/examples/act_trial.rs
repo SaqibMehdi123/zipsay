@@ -41,6 +41,7 @@ mod id {
     pub const BLOCKING: i32 = 115;
     pub const CELL: i32 = 116;
     pub const MENU: i32 = 117;
+    pub const SLEEPY: i32 = 118;
 }
 
 #[cfg(windows)]
@@ -53,20 +54,22 @@ mod app {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
-        IRawElementProviderSimple_Impl, IValueProvider, IValueProvider_Impl, ProviderOptions,
-        ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
+        IRawElementProviderSimple_Impl, IScrollProvider, IScrollProvider_Impl, IValueProvider,
+        IValueProvider_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
+        ProviderOptions_UseComThreading, ScrollAmount, ScrollAmount_LargeIncrement,
         UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
-        UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_ValuePatternId,
-        UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
+        UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId,
+        UIA_ScrollPatternId, UIA_ValuePatternId, UiaHostProviderFromHwnd,
+        UiaReturnRawElementProvider, UiaRootObjectId,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
         DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY,
         GetDlgItem, GetMessageW, GetWindowTextLengthW, HMENU, KillTimer, LB_ADDSTRING, MB_OK, MSG,
         MessageBoxW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SendMessageW, SetTimer,
-        SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-        WM_DESTROY, WM_GETOBJECT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE,
-        WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+        SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+        WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_DISABLED,
+        WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
     };
     use windows::core::{BOOL, BSTR, Error, HSTRING, IUnknown, PCWSTR, Result, implement, w};
 
@@ -259,6 +262,110 @@ mod app {
         }
     }
 
+    /// Like Notepad on a bad day: it ignores the first request to scroll.
+    #[implement(IRawElementProviderSimple, IScrollProvider)]
+    struct Sleepy(
+        /// A window handle, as a number that any thread may hold.
+        usize,
+    );
+
+    /// How often it was asked, and where it is, in percent.
+    static ASKED_AND_PLACE: Mutex<(u32, f64)> = Mutex::new((0, 0.0));
+    /// Asks the control itself where it is.
+    pub const WHERE: u32 = WM_APP + 1;
+
+    impl IRawElementProviderSimple_Impl for Sleepy_Impl {
+        fn ProviderOptions(&self) -> Result<ProviderOptions> {
+            Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+        }
+
+        fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+            if pattern == UIA_ScrollPatternId {
+                Ok(IScrollProvider::from(Sleepy(self.0)).into())
+            } else {
+                Err(Error::empty())
+            }
+        }
+
+        fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+            Ok(if property == UIA_ControlTypePropertyId {
+                VARIANT::from(UIA_PaneControlTypeId.0)
+            } else {
+                VARIANT::default()
+            })
+        }
+
+        fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+            // SAFETY: the window belongs to this program.
+            unsafe { UiaHostProviderFromHwnd(HWND(self.0 as *mut _)) }
+        }
+    }
+
+    impl IScrollProvider_Impl for Sleepy_Impl {
+        fn Scroll(&self, _: ScrollAmount, down: ScrollAmount) -> Result<()> {
+            let mut now = ASKED_AND_PLACE.lock().expect("nothing panics here");
+            now.0 += 1;
+            if now.0 > 1 {
+                let step = if down == ScrollAmount_LargeIncrement {
+                    10.0
+                } else {
+                    -10.0
+                };
+                now.1 = (now.1 + step).clamp(0.0, 100.0);
+            }
+            Ok(())
+        }
+
+        fn SetScrollPercent(&self, _: f64, place: f64) -> Result<()> {
+            ASKED_AND_PLACE.lock().expect("nothing panics here").1 = place;
+            Ok(())
+        }
+
+        fn HorizontalScrollPercent(&self) -> Result<f64> {
+            Ok(-1.0)
+        }
+
+        fn VerticalScrollPercent(&self) -> Result<f64> {
+            Ok(ASKED_AND_PLACE.lock().expect("nothing panics here").1)
+        }
+
+        fn HorizontalViewSize(&self) -> Result<f64> {
+            Ok(100.0)
+        }
+
+        fn VerticalViewSize(&self) -> Result<f64> {
+            Ok(10.0)
+        }
+
+        fn HorizontallyScrollable(&self) -> Result<BOOL> {
+            Ok(false.into())
+        }
+
+        fn VerticallyScrollable(&self) -> Result<BOOL> {
+            Ok(true.into())
+        }
+    }
+
+    unsafe extern "system" fn on_sleepy(
+        window: HWND,
+        message: u32,
+        first: WPARAM,
+        second: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: passes on exactly what Windows gave us.
+        unsafe {
+            if message == WM_GETOBJECT && second.0 as i32 == UiaRootObjectId {
+                let provider: IRawElementProviderSimple = Sleepy(window.0 as usize).into();
+                UiaReturnRawElementProvider(window, first, second, &provider)
+            } else if message == WHERE {
+                let now = ASKED_AND_PLACE.lock().expect("nothing panics here");
+                LRESULT(now.1.round() as isize)
+            } else {
+                DefWindowProcW(window, message, first, second)
+            }
+        }
+    }
+
     unsafe extern "system" fn on_cell(
         window: HWND,
         message: u32,
@@ -304,6 +411,11 @@ mod app {
                 ..Default::default()
             });
             RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(on_sleepy),
+                lpszClassName: w!("ZipsaySleepy"),
+                ..Default::default()
+            });
+            RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(on_blocking),
                 lpszClassName: w!("ZipsayBlocking"),
                 ..Default::default()
@@ -322,7 +434,7 @@ mod app {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 420,
-                650,
+                674,
                 None,
                 None,
                 None,
@@ -359,6 +471,7 @@ mod app {
             add(button, w!("Tick"), id::TICK, BS_AUTOCHECKBOX, 26);
             add(w!("ZipsayBlocking"), w!("Blocking"), id::BLOCKING, 0, 26);
             add(w!("ZipsayCell"), w!("Cell"), id::CELL, 0, 20);
+            add(w!("ZipsaySleepy"), w!("Sleepy"), id::SLEEPY, 0, 20);
             add(button, w!("Choice"), id::CHOICE, BS_AUTORADIOBUTTON, 26);
             // A label right before a box gives the box its name.
             let mut label = 200;
@@ -592,6 +705,16 @@ mod trial {
             self.check("a password box", secret, Err(CannotAct::Secret));
             let empty = self.app.text(id::PASSWORD).is_empty();
             self.check("the password box is still empty", empty, true);
+
+            // It ignores the first request, so we ask for a place instead.
+            for (towards, place) in [(Towards::Down, 10), (Towards::Down, 20), (Towards::Up, 10)] {
+                let view = self.look();
+                let sleepy = Self::place(&view, "Sleepy", &[]);
+                let scrolled = self.eyes.scroll(&view, sleepy, towards, never);
+                self.check("a sleepy page", scrolled, Ok(Proof::Seen));
+                let now = self.app.ask(id::SLEEPY, app::WHERE, 0, 0);
+                self.check("it moved by one page", now, place);
+            }
 
             self.with_the_mouse();
 
