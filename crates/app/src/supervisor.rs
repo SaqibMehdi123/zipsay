@@ -46,10 +46,10 @@ impl StopKey {
     }
 
     /// Whether pressing `key` at this moment completes the stop combination.
-    pub(crate) fn is_completed_by(self, key: u16) -> bool {
+    pub(crate) fn is_completed_by(self, key: u32) -> bool {
         // SAFETY: only reads the state of a key.
         let is_down = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
-        key == self.0 && is_down(VK_CONTROL.0) && is_down(VK_SHIFT.0)
+        key == u32::from(self.0) && is_down(VK_CONTROL.0) && is_down(VK_SHIFT.0)
     }
 }
 

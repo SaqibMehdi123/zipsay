@@ -1,8 +1,9 @@
-//! Do our clicks land on the right pixel, and never on our own windows?
+//! Do our clicks land on the right pixel, and never on our own windows? And do
+//! typed letters arrive, without being taken for a person's?
 //!
 //! `cargo build && cargo run -p zipsay --example click_trial` opens a small
-//! target in another program and clicks on it 40 times. Please keep your hands
-//! off the mouse: if you use it, Zipsay rightly stops and tries again.
+//! target in another program, clicks on it 40 times and types in it. Please keep
+//! your hands off the mouse and keyboard: if you use them, Zipsay rightly stops and tries again.
 //!
 //! Add `swapped` to repeat it with the mouse buttons swapped, as left-handed
 //! people have them. That changes the Windows setting for a few seconds.
@@ -22,7 +23,7 @@ fn main() {
     println!("This trial only runs on Windows.");
 }
 
-/// A window that writes down its clicks in its title.
+/// A window that writes down its clicks and letters in its title.
 #[cfg(windows)]
 mod window {
     use std::cell::Cell;
@@ -30,15 +31,24 @@ mod window {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG,
-        PostQuitMessage, RegisterClassW, SetTimer, SetWindowTextW, WM_DESTROY, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-        WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+        PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowTextW,
+        TranslateMessage, WM_CHAR, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
+        WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
     pub const CLASS: PCWSTR = w!("ZipsayClickTarget");
 
+    /// Two different texts are very unlikely to give the same number.
+    pub fn sum_up(sum: i32, unit: u16) -> i32 {
+        (sum * 31 + i32::from(unit)) % 1_000_003
+    }
+
     thread_local! {
+        /// How many letters, and what they add up to.
+        static LETTERS: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+        /// Where the last click was.
+        static PLACE: Cell<(i16, i16)> = const { Cell::new((0, 0)) };
         /// Left down, left up, right down, right up.
         static CLICKS: Cell<[u32; 4]> = const { Cell::new([0; 4]) };
     }
@@ -54,6 +64,12 @@ mod window {
             WM_LBUTTONUP => 1,
             WM_RBUTTONDOWN => 2,
             WM_RBUTTONUP => 3,
+            WM_CHAR => {
+                let (count, sum) = LETTERS.get();
+                LETTERS.set((count + 1, sum_up(sum, first.0 as u16)));
+                show(window);
+                return LRESULT(0);
+            }
             WM_TIMER => {
                 // Nobody needs it for this long, so the trial was cut off.
                 // SAFETY: plain calls on the thread that owns the window.
@@ -70,12 +86,20 @@ mod window {
         let mut clicks = CLICKS.get();
         clicks[which] += 1;
         CLICKS.set(clicks);
-        let (x, y) = (second.0 as i16, (second.0 >> 16) as i16);
-        let [a, b, c, d] = clicks;
-        let title = HSTRING::from(format!("{a} {b} {c} {d} {x} {y}"));
+        // So that typed letters end up here.
+        // SAFETY: a plain call on the thread that owns the window.
+        let _ = unsafe { SetForegroundWindow(window) };
+        PLACE.set((second.0 as i16, (second.0 >> 16) as i16));
+        show(window);
+        LRESULT(0)
+    }
+
+    fn show(window: HWND) {
+        let ([a, b, c, d], (x, y)) = (CLICKS.get(), PLACE.get());
+        let (count, sum) = LETTERS.get();
+        let title = HSTRING::from(format!("{a} {b} {c} {d} {x} {y} {count} {sum}"));
         // SAFETY: a plain call on the thread that owns the window.
         let _ = unsafe { SetWindowTextW(window, &title) };
-        LRESULT(0)
     }
 
     pub fn open(left: i32, top: i32) -> HWND {
@@ -89,7 +113,7 @@ mod window {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 CLASS,
-                w!("0 0 0 0 0 0"),
+                w!("0 0 0 0 0 0 0 0"),
                 WS_POPUP | WS_VISIBLE,
                 left,
                 top,
@@ -109,6 +133,8 @@ mod window {
         // SAFETY: plain calls on the thread that owns the window.
         unsafe {
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                // Makes letters out of keys.
+                let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
         }
@@ -141,13 +167,15 @@ mod trial {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::Input::KeyboardAndMouse::SwapMouseButton;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetPhysicalCursorPos, GetSystemMetrics, GetWindowTextW, SM_SWAPBUTTON,
+        FindWindowW, GetForegroundWindow, GetPhysicalCursorPos, GetSystemMetrics, GetWindowTextW,
+        SM_SWAPBUTTON,
     };
     use zipsay::session::Why;
     use zipsay::supervisor::{StopKey, Supervisor};
     use zipsay::turn::{Blocked, Turn};
     use zipsay_driver::batch::{Batch, Button, Input};
     use zipsay_driver::input;
+    use zipsay_driver::text::groups;
 
     use super::{OWN, SIZE, TARGET, window};
 
@@ -271,6 +299,50 @@ mod trial {
         right == rounds
     }
 
+    /// Every letter must arrive, and must count as our own.
+    fn letters(turns: &mut Turns, target: HWND) -> bool {
+        let text = "Hello, سلام 日本語 😀 é! ".repeat(8);
+        let groups = groups(&text).expect("it's text");
+        let mut wanted = report(target);
+        let mut right = 0;
+        let mut done = 0;
+        while done < groups.len() {
+            // SAFETY: only asks which window is in front.
+            if unsafe { GetForegroundWindow() } != target {
+                println!("Letters: skipped, because another window is in front");
+                return false;
+            }
+            let Some(result) = turns.run(&groups[done]) else {
+                // A part of it may have arrived.
+                sleep(Duration::from_millis(100));
+                wanted = report(target);
+                continue;
+            };
+            done += 1;
+            for input in groups[done - 1].inputs() {
+                if let Input::Letter(unit) = *input {
+                    wanted[6] += 1;
+                    wanted[7] = window::sum_up(wanted[7], unit);
+                }
+            }
+            let asked = Instant::now();
+            while report(target) != wanted && asked.elapsed() < Duration::from_millis(500) {
+                sleep(Duration::from_millis(2));
+            }
+            if result == Ok(()) && report(target) == wanted {
+                right += 1;
+            } else {
+                println!("  {result:?}, got {:?}, wanted {wanted:?}", report(target));
+                wanted = report(target);
+            }
+        }
+        let interfered = turns.disturbed;
+        println!(
+            "Letters: {right} of {done} groups arrived, interrupted {interfered} times so far"
+        );
+        right == done
+    }
+
     fn on_our_own(turns: &mut Turns) -> bool {
         let (tell, told) = mpsc::channel();
         thread::spawn(move || {
@@ -294,7 +366,7 @@ mod trial {
             refused &= result == Err(Blocked::Wait);
         }
         sleep(Duration::from_millis(100));
-        let untouched = report(own) == [0; 6];
+        let untouched = report(own) == [0; 8];
         println!("Our own window: refused {refused}, untouched {untouched}");
         refused && untouched
     }
@@ -324,6 +396,7 @@ mod trial {
             disturbed: 0,
         };
         let mut passed = on_target(&mut turns, target, "Usual buttons");
+        passed &= letters(&mut turns, target);
         passed &= on_our_own(&mut turns);
         // SAFETY: only asks for a setting.
         let already = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;

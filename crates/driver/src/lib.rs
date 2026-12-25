@@ -18,6 +18,7 @@ pub fn use_real_pixels() {
 
 pub mod batch;
 pub mod protocol;
+pub mod text;
 
 #[cfg(windows)]
 pub mod act;
@@ -25,3 +26,5 @@ pub mod act;
 pub mod input;
 #[cfg(windows)]
 pub mod see;
+#[cfg(windows)]
+mod typing;

@@ -29,16 +29,17 @@ Last updated: 26 December 2026. Current phase: **1, prototypes**. There is no ap
 - The windows, each with a trial: the [command bar](../crates/app/examples/bar_trial.rs), the [approval window](../crates/app/examples/approval_trial.rs), and the [status line and the frame](../crates/app/examples/status_trial.rs) around what's about to be used
 - Reading what's in a window, with a [trial](../crates/driver/examples/see_trial.rs) that checks the app still works afterwards
 - Pressing, filling in and scrolling, with a [trial](../crates/driver/examples/act_trial.rs) full of badly behaved buttons and boxes
-- Clicking and scrolling with the mouse, with a [trial](../crates/app/examples/click_trial.rs) that checks every click lands on the right pixel
+- Clicking and scrolling with the mouse, with a [trial](../crates/app/examples/click_trial.rs) that checks every click lands on the right pixel and every typed letter arrives
+- [Typing with the keyboard](#20-type-in-small-steps), for cells in Excel and boxes that can't be filled in directly
 - The driver decision: we measured our own against an existing one in five apps, and [kept ours](#19-keep-our-own-driver)
 - Automatic checks on every change: formatting, tests on Windows and Linux, licences and known vulnerabilities. Mac is checked once a week
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Typing with the keyboard, for boxes that can't be filled in directly, such as cells in Excel
+- Getting read, act and read again under half a second in Excel, Chrome and Explorer too
 
 **Next**
-- Getting read, act and read again under half a second in Excel, Chrome and Explorer too
+- Reaching any cell in Excel. For now we only see the first two rows of the sheet
 - A settings window, once there is something to set
 
 ## Decisions
@@ -144,7 +145,7 @@ The pause on the largest page is Chrome preparing it for accessibility tools. It
 | Explorer | Choosing a file, opening a menu, scrolling and searching: 34 of 34 worked |
 | Settings | Opening pages, scrolling and searching: 48 of 48 worked |
 | Notepad | Filling in, opening menus and scrolling: 72 of 72 worked |
-| Excel | Choosing cells, changing the view, and clicking and scrolling with the mouse: 100 of 100 worked. Filling in cells needs the keyboard, which comes later |
+| Excel | Choosing cells, changing the view, and clicking and scrolling with the mouse: 100 of 100 worked. Cells are filled in with the [keyboard](#20-type-in-small-steps) |
 
 **Excel's cells pretend:** they accept a text and give it back when asked, but it never reaches the sheet. So we only fill in real text boxes this way.
 **Watch out:** once, a check in Chrome took 5 seconds instead of 1. We couldn't make it happen again. The first look at an app that has just opened also shows very little.
@@ -175,6 +176,25 @@ Paint kept answering with both. With nobody at the computer, ours never thought 
 **To be fair:** we wrote the test, and it was made for our driver first. Cua had its pointer animation, usage reporting and update check switched off, and we used the way of acting that worked best for it in each app. It also does things ours doesn't, such as working on a Mac or in a minimised window. These numbers say nothing about those. Except for Chrome, the times are the middle of several rounds.
 **Another reason:** on Windows, Cua's clicks and key presses carry no mark, so we couldn't tell them from yours. Stopping the moment you take over depends on that.
 **Cost:** we have to handle every odd app ourselves.
+
+### 20. Type in small steps
+**Why:** typed letters go to whatever has the keyboard at that moment, and that can change halfway. So we send at most 16 letters at a time, wait until the box really holds them, and check that the keyboard is still in the right box before sending more. We send letters, not keys, so every language and emoji works on any keyboard layout. Line breaks and tabs are refused, because Enter could send a message and Tab could jump to another box. We don't type while someone holds Ctrl, Shift, Alt or the Windows key.
+**Excel is special:** a text that looks like a formula stays a text, and Excel can't finish "Apple" as "Applesauce" for you. Only there do we press Enter, because Excel needs it to keep the text.
+**A new answer, "the app changed it":** Excel turns "1/2" into a date and "teh" into "the". We say so instead of calling it done.
+**Tested:** in real apps, with a separate check of what really arrived. These times are only for typing and checking the result.
+
+| App | Correct | Middle time |
+|---|---|---|
+| Excel | 45 of 45 | 0.18 s |
+| Chrome | 36 of 36 | 0.09 s |
+| Notepad | 42 of 42 | 0.40 s |
+| Settings | 9 of 9 | 0.08 s |
+| Explorer | 9 of 9 | 0.05 s |
+
+The test app now also has a slow box, one that corrects your spelling, one that jumps to the password box, and an imitation of an Excel cell. We switched off nine protections one at a time, and the trial noticed eight. The ninth is a second check on the window in front, which Windows already covers by itself.
+**What the tests caught:** our first version sent two more groups after a box had jumped to the password box, and in Notepad it said "done" one letter too early.
+**Not tested yet:** typing while an input method, such as the Japanese one, is halfway through a word.
+**Cost:** if a box jumps by itself, up to 15 letters can still land in the next one. And if typing is interrupted, a part of the text stays behind.
 
 ## Still open
 

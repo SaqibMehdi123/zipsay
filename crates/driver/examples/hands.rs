@@ -2,12 +2,13 @@
 //! things out, and for scripts that check the result in their own way.
 //!
 //! Each line has a window handle, a command, a kind (such as 50000 for a button,
-//! or 0 for any), a name, and for `fill` a text, all with tabs in between:
+//! or 0 for any), a name, and for `fill` and `type` a text, all with tabs in between:
 //!
 //! ```text
 //! 132456  look
 //! 132456  press   50000   Save
 //! 132456  fill    50004   Name    Some text
+//! 132456  type    50029   B2      Some text
 //! 132456  down    0       Colours
 //! 132456  click   50029   B2
 //! 132456  wheel down  50028   Grid
@@ -104,6 +105,7 @@ mod hands {
                 let text = parts.next()?.replace("\\n", "\n");
                 eyes.set_text(&view, place, &text, never)
             }
+            "type" => eyes.type_text(&view, place, parts.next()?, never, send),
             "down" => eyes.scroll(&view, place, Towards::Down, never),
             "click" => eyes.click(&view, place, Button::Left, never, send),
             "wheel down" => eyes.wheel(&view, place, Towards::Down, never, send),

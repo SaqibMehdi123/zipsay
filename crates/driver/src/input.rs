@@ -2,10 +2,10 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
-    VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON,
 };
 
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -118,6 +118,10 @@ fn to_raw(input: Input, tag: usize) -> Vec<INPUT> {
             let (down, up, _) = real_button(button);
             return vec![mouse(0, 0, 0, down, tag), mouse(0, 0, 0, up, tag)];
         }
+        Input::Letter(unit) => {
+            let up = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            return vec![letter(unit, KEYEVENTF_UNICODE, tag), letter(unit, up, tag)];
+        }
         Input::MoveTo { x, y } => move_to(x, y, tag),
         Input::KeyDown(code) => key(code, KEYBD_EVENT_FLAGS(0), tag),
         Input::KeyUp(code) => key(code, KEYEVENTF_KEYUP, tag),
@@ -128,12 +132,21 @@ fn to_raw(input: Input, tag: usize) -> Vec<INPUT> {
 }
 
 fn key(code: u16, flags: KEYBD_EVENT_FLAGS, tag: usize) -> INPUT {
+    keyboard(code, 0, flags, tag)
+}
+
+/// Windows passes the letter itself along instead of a key.
+fn letter(unit: u16, flags: KEYBD_EVENT_FLAGS, tag: usize) -> INPUT {
+    keyboard(0, unit, flags, tag)
+}
+
+fn keyboard(code: u16, unit: u16, flags: KEYBD_EVENT_FLAGS, tag: usize) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(code),
-                wScan: 0,
+                wScan: unit,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: tag,

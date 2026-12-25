@@ -26,9 +26,9 @@ use crate::batch::{Batch, Button, Input};
 use crate::see::{CannotLook, Element, Eyes, From, Limits, View, describe, is_healthy};
 
 /// How long we wait for a result to show.
-const PATIENCE: Duration = Duration::from_secs(1);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(1);
 /// Long enough for a scroll that works, which takes 10 to 60 ms.
-const SOON: Duration = Duration::from_millis(250);
+pub(crate) const SOON: Duration = Duration::from_millis(250);
 const LOOK_AGAIN: Duration = Duration::from_millis(15);
 
 /// What we saw afterwards.
@@ -36,13 +36,17 @@ const LOOK_AGAIN: Duration = Duration::from_millis(15);
 pub enum Proof {
     /// Exactly what we wanted: the box holds the text, or the tick has changed.
     Seen,
+    /// It arrived, but the app made something else of it. Excel turns "1/2" into
+    /// a date, and many apps correct spelling.
+    Altered,
     /// Something changed after it, but we can't tell whether that was us.
     SomethingChanged,
     /// Nothing changed, so we aren't sure that it did anything.
     Nothing,
 }
 
-/// Nothing was done, except perhaps after `NotAnswering` or `Stopped`.
+/// Nothing was done, except perhaps after `NotAnswering` or `Stopped`. When
+/// typing, a part of the text may already be there after any of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CannotAct {
     /// It isn't there any more.
@@ -62,6 +66,12 @@ pub enum CannotAct {
     NotAnswering,
     Stopped,
     Refused,
+    /// The text has a line break or another character that does something.
+    NotText,
+    /// What we'd type would end up in another place.
+    KeyboardElsewhere,
+    /// Somebody holds down Ctrl, Shift, Alt or the Windows key.
+    KeyHeldDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +91,7 @@ impl std::convert::From<CannotLook> for CannotAct {
     }
 }
 
-fn why(error: &Error) -> CannotAct {
+pub(crate) fn why(error: &Error) -> CannotAct {
     match error.code().0 as u32 {
         UIA_E_ELEMENTNOTAVAILABLE => CannotAct::Gone,
         UIA_E_ELEMENTNOTENABLED => CannotAct::Disabled,
@@ -92,20 +102,23 @@ fn why(error: &Error) -> CannotAct {
 
 /// An action that opens a dialog may not return until the dialog is closed.
 /// Then we stop waiting, and look for the result as usual.
-fn unless_busy(result: windows::core::Result<()>) -> Result<(), CannotAct> {
+pub(crate) fn unless_busy(result: windows::core::Result<()>) -> Result<(), CannotAct> {
     match result {
         Err(error) if error.code().0 as u32 != UIA_E_TIMEOUT => Err(why(&error)),
         _ => Ok(()),
     }
 }
 
-fn ability<T: Interface>(element: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
+pub(crate) fn ability<T: Interface>(
+    element: &IUIAutomationElement,
+    id: UIA_PATTERN_ID,
+) -> Option<T> {
     // SAFETY: a plain call. An element without this ability gives an error.
     unsafe { element.GetCurrentPatternAs(id) }.ok()
 }
 
 /// Asks until the answer is yes, we run out of patience, or we're stopped.
-fn wait_for(
+pub(crate) fn wait_for(
     stopped: &impl Fn() -> bool,
     patience: Duration,
     mut seen: impl FnMut() -> bool,
@@ -211,7 +224,7 @@ fn condition(it: &IUIAutomationElement) -> [Option<i32>; 3] {
 
 /// Only real text boxes. A cell in Excel takes the text and even gives it back
 /// when asked, but never puts it in the sheet.
-fn keeps_its_word(kind: UIA_CONTROLTYPE_ID) -> bool {
+pub(crate) fn keeps_its_word(kind: UIA_CONTROLTYPE_ID) -> bool {
     [
         UIA_ComboBoxControlTypeId,
         UIA_DocumentControlTypeId,
@@ -221,13 +234,13 @@ fn keeps_its_word(kind: UIA_CONTROLTYPE_ID) -> bool {
 }
 
 /// Apps disagree about how a line ends.
-fn plain_lines(text: &str) -> String {
+pub(crate) fn plain_lines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 impl Eyes {
     /// Makes sure that it's still the thing we saw.
-    fn still_the_same(
+    pub(crate) fn still_the_same(
         &self,
         view: &View,
         which: usize,
@@ -381,7 +394,7 @@ impl Eyes {
 
     /// What is at this spot, or the closest thing around it that fits. The spot
     /// itself may belong to a part of it, such as the text on a button.
-    fn at(
+    pub(crate) fn at(
         &self,
         spot: POINT,
         fits: impl Fn(&IUIAutomationElement) -> bool,

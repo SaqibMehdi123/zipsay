@@ -51,6 +51,34 @@ fn a_batch_knows_what_to_let_go_of() {
 }
 
 #[test]
+fn letters_are_only_text() {
+    let letters = |units: &[u16]| why(units.iter().copied().map(Input::Letter).collect());
+    let (first, second) = (0xD83D, 0xDE00);
+    assert_eq!(letters(&[0x61, first, second, 0x20]), None);
+    for wrong in [
+        &[0x0A][..],
+        &[0x09],
+        &[0x1B],
+        &[0x2028],
+        &[first],
+        &[second],
+        &[second, first],
+        &[first, first, second],
+        &[first, 0x61, second],
+    ] {
+        assert_eq!(letters(wrong), Some(BadBatch::NotText), "{wrong:x?}");
+    }
+    let between = [Input::Letter(first), Input::Wheel(1), Input::Letter(second)];
+    assert_eq!(why(between.into()), Some(BadBatch::NotText));
+    let shortcut = [
+        Input::KeyDown(CTRL),
+        Input::Letter(0x61),
+        Input::KeyUp(CTRL),
+    ];
+    assert_eq!(why(shortcut.into()), Some(BadBatch::NotText));
+}
+
+#[test]
 fn a_batch_is_never_empty_or_huge() {
     assert_eq!(why(vec![]), Some(BadBatch::Empty));
     assert_eq!(why(vec![Input::Wheel(1); Batch::MAX]), None);
@@ -73,6 +101,8 @@ fn messages_arrive_as_they_were_sent() {
         Input::MoveTo { x: -1920, y: 7 },
         Input::Click(Button::Left),
         Input::Click(Button::Right),
+        Input::Letter(0xD83D),
+        Input::Letter(0xDE00),
     ];
     let request = Request {
         id: 70_000,

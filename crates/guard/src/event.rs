@@ -5,11 +5,19 @@ use std::fmt;
 /// Milliseconds on a clock that never goes backwards.
 pub type Millis = u64;
 
-/// A Windows virtual key code.
+/// A Windows virtual key code, or a letter that was sent without a key.
 ///
 /// Its `Debug` output hides the code, so a log can never reveal what was typed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Key(pub u16);
+pub struct Key(pub u32);
+
+impl Key {
+    /// A program can send a letter itself instead of a key. Each one counts as a
+    /// different key, so that ours can't be confused with somebody else's.
+    pub fn letter(unit: u16) -> Self {
+        Self(0x1_0000 | u32::from(unit))
+    }
+}
 
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -123,8 +123,8 @@ fn nothing_we_send_ever_counts() {
     let mut dice = Dice(0x5EED);
     for t in 0..100_000 {
         let kind = match dice.roll(6) {
-            0 => Kind::KeyDown(Key(dice.roll(256) as u16)),
-            1 => Kind::KeyUp(Key(dice.roll(256) as u16)),
+            0 => Kind::KeyDown(Key(dice.roll(256) as u32)),
+            1 => Kind::KeyUp(Key(dice.roll(256) as u32)),
             2 => Kind::ButtonDown(Button::Left),
             3 => Kind::ButtonUp(Button::Left),
             4 => Kind::Wheel(120),

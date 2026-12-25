@@ -93,6 +93,7 @@ impl Request {
                 Input::MoveTo { x, y } => (6, x, y),
                 Input::Click(Button::Left) => (7, 0, 0),
                 Input::Click(Button::Right) => (8, 0, 0),
+                Input::Letter(unit) => (9, i32::from(unit), 0),
             };
             bytes.push(kind);
             bytes.extend(a.to_le_bytes());
@@ -121,6 +122,7 @@ impl Request {
                 6 => Input::MoveTo { x: a, y: b },
                 7 => Input::Click(Button::Left),
                 8 => Input::Click(Button::Right),
+                9 => Input::Letter(key()?),
                 _ => return Err(bad("unknown input")),
             });
         }

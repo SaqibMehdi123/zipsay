@@ -12,6 +12,7 @@ use windows::Win32::System::Threading::{
     GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
     THREAD_PRIORITY_HIGHEST,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_PACKET;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetPhysicalCursorPos,
     GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED,
@@ -113,7 +114,11 @@ unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for this code, Windows passes a valid KBDLLHOOKSTRUCT.
         let info = unsafe { &*(data.0 as *const KBDLLHOOKSTRUCT) };
-        let key = Key(info.vkCode as u16);
+        let key = if info.vkCode == u32::from(VK_PACKET.0) {
+            Key::letter(info.scanCode as u16)
+        } else {
+            Key(info.vkCode)
+        };
         let kind = if info.flags.contains(LLKHF_UP) {
             Kind::KeyUp(key)
         } else {
@@ -176,9 +181,13 @@ fn announced(input: Input) -> Vec<Kind> {
         0x10 => Key(0xA0),
         0x11 => Key(0xA2),
         0x12 => Key(0xA4),
-        key => Key(key),
+        key => Key(u32::from(key)),
     };
     match input {
+        Input::Letter(unit) => {
+            let letter = Key::letter(unit);
+            vec![Kind::KeyDown(letter), Kind::KeyUp(letter)]
+        }
         Input::KeyDown(key) => vec![Kind::KeyDown(as_reported(key))],
         Input::KeyUp(key) => vec![Kind::KeyUp(as_reported(key))],
         Input::Click(button) => {

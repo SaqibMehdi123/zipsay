@@ -3,7 +3,8 @@
 //! `cargo run -p zipsay-driver --example act_trial` opens a small test app. Some
 //! of its controls behave, and some don't. Every result is checked a second way,
 //! by asking the control itself instead of the accessibility tools we used.
-//! It also uses the mouse for a moment, so please keep your hands off it.
+//! It also uses the mouse and keyboard for a moment, so please keep your hands
+//! off them.
 //! Add a number to change how often the good ones are used (30).
 
 #[cfg(windows)]
@@ -42,34 +43,45 @@ mod id {
     pub const CELL: i32 = 116;
     pub const MENU: i32 = 117;
     pub const SLEEPY: i32 = 118;
+    pub const CORRECTING: i32 = 119;
+    pub const JUMPY: i32 = 120;
+    pub const SLOW: i32 = 121;
+    pub const SHEET: i32 = 122;
 }
 
 #[cfg(windows)]
 mod app {
-    use std::cell;
+    use std::cell::{self, RefCell};
     use std::sync::Mutex;
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::MapWindowPoints;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
-        IRawElementProviderSimple_Impl, IScrollProvider, IScrollProvider_Impl, IValueProvider,
-        IValueProvider_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
-        ProviderOptions_UseComThreading, ScrollAmount, ScrollAmount_LargeIncrement,
-        UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
-        UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId,
-        UIA_ScrollPatternId, UIA_ValuePatternId, UiaHostProviderFromHwnd,
-        UiaReturnRawElementProvider, UiaRootObjectId,
+        IRawElementProviderSimple_Impl, IScrollProvider, IScrollProvider_Impl,
+        ISelectionItemProvider, ISelectionItemProvider_Impl, IValueProvider, IValueProvider_Impl,
+        ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
+        ScrollAmount, ScrollAmount_LargeIncrement, UIA_ButtonControlTypeId,
+        UIA_ControlTypePropertyId, UIA_DataItemControlTypeId, UIA_InvokePatternId, UIA_PATTERN_ID,
+        UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemPatternId,
+        UIA_ValuePatternId, UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DELETE, VK_RETURN};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-        DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY,
-        GetDlgItem, GetMessageW, GetWindowTextLengthW, HMENU, KillTimer, LB_ADDSTRING, MB_OK, MSG,
-        MessageBoxW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SendMessageW, SetTimer,
-        SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-        WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_DISABLED,
-        WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+        BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW,
+        DefWindowProcW, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, ES_MULTILINE,
+        ES_PASSWORD, ES_READONLY, FindWindowExW, GetClassInfoW, GetClientRect, GetDlgItem,
+        GetMessageW, GetParent, GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOP, KillTimer,
+        LB_ADDSTRING, MB_OK, MSG, MessageBoxW, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW,
+        PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+        SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_TIMER,
+        WNDCLASSW, WNDPROC, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
     };
     use windows::core::{BOOL, BSTR, Error, HSTRING, IUnknown, PCWSTR, Result, implement, w};
 
@@ -92,6 +104,20 @@ mod app {
             if let Ok(label) = GetDlgItem(Some(window), id::RESULT) {
                 let _ = SetWindowTextW(label, &text);
             }
+        }
+    }
+
+    /// Like Notepad, which can need 80 ms for a letter, but still answers when
+    /// someone asks for its text.
+    fn be_slow() {
+        let until = Instant::now() + Duration::from_millis(80);
+        let mut message = MSG::default();
+        while Instant::now() < until {
+            // SAFETY: only answers what other programs ask.
+            unsafe {
+                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            }
+            sleep(Duration::from_millis(1));
         }
     }
 
@@ -136,6 +162,25 @@ mod app {
                             let this = HWND(second.0 as *mut _);
                             if GetWindowTextLengthW(this) > 0 {
                                 let _ = SetWindowTextW(this, w!(""));
+                            }
+                        }
+                        // Like spelling correction.
+                        id::CORRECTING if what == EN_CHANGE => {
+                            let this = HWND(second.0 as *mut _);
+                            let mut text = [0; 20];
+                            let length = GetWindowTextW(this, &mut text) as usize;
+                            if String::from_utf16_lossy(&text[..length]) == "teh" {
+                                let _ = SetWindowTextW(this, w!("the"));
+                            }
+                        }
+                        id::SLOW if what == EN_CHANGE => be_slow(),
+                        // Jumps on to the password box, like boxes for a code.
+                        id::JUMPY if what == EN_CHANGE => {
+                            let this = HWND(second.0 as *mut _);
+                            if GetWindowTextLengthW(this) >= 10
+                                && let Ok(next) = GetDlgItem(Some(window), id::PASSWORD)
+                            {
+                                let _ = SetFocus(Some(next));
                             }
                         }
                         _ => {}
@@ -259,6 +304,165 @@ mod app {
 
         fn IsReadOnly(&self) -> Result<BOOL> {
             Ok(false.into())
+        }
+    }
+
+    /// Like a cell in Excel in the ways that matter for typing. The first letter
+    /// opens a small box on top of it, and Enter puts the text in the cell.
+    #[implement(IRawElementProviderSimple, IValueProvider, ISelectionItemProvider)]
+    struct SheetCell(
+        /// A window handle, as a number that any thread may hold.
+        usize,
+    );
+
+    thread_local! {
+        static SHEET_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
+        static SUGGESTS: cell::Cell<bool> = const { cell::Cell::new(false) };
+        static EDIT: cell::Cell<WNDPROC> = const { cell::Cell::new(None) };
+    }
+
+    impl IRawElementProviderSimple_Impl for SheetCell_Impl {
+        fn ProviderOptions(&self) -> Result<ProviderOptions> {
+            Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+        }
+
+        fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+            if pattern == UIA_ValuePatternId {
+                Ok(IValueProvider::from(SheetCell(self.0)).into())
+            } else if pattern == UIA_SelectionItemPatternId {
+                Ok(ISelectionItemProvider::from(SheetCell(self.0)).into())
+            } else {
+                Err(Error::empty())
+            }
+        }
+
+        fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+            Ok(if property == UIA_ControlTypePropertyId {
+                VARIANT::from(UIA_DataItemControlTypeId.0)
+            } else {
+                VARIANT::default()
+            })
+        }
+
+        fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+            // SAFETY: the window belongs to this program.
+            unsafe { UiaHostProviderFromHwnd(HWND(self.0 as *mut _)) }
+        }
+    }
+
+    impl IValueProvider_Impl for SheetCell_Impl {
+        fn SetValue(&self, _: &PCWSTR) -> Result<()> {
+            Err(Error::empty())
+        }
+
+        fn Value(&self) -> Result<BSTR> {
+            Ok(SHEET_TEXT.with_borrow(|text| BSTR::from(text.as_str())))
+        }
+
+        fn IsReadOnly(&self) -> Result<BOOL> {
+            Ok(false.into())
+        }
+    }
+
+    impl ISelectionItemProvider_Impl for SheetCell_Impl {
+        fn Select(&self) -> Result<()> {
+            let cell = HWND(self.0 as *mut _);
+            // SAFETY: plain window calls on the thread that owns the windows.
+            unsafe {
+                if let Ok(editor) = FindWindowExW(GetParent(cell).ok(), None, CELL_EDITOR, None) {
+                    let _ = DestroyWindow(editor);
+                }
+                let _ = SetFocus(Some(cell));
+            }
+            Ok(())
+        }
+
+        fn AddToSelection(&self) -> Result<()> {
+            Err(Error::empty())
+        }
+
+        fn RemoveFromSelection(&self) -> Result<()> {
+            Err(Error::empty())
+        }
+
+        fn IsSelected(&self) -> Result<BOOL> {
+            Ok(true.into())
+        }
+
+        fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
+            Err(Error::empty())
+        }
+    }
+
+    pub const CELL_EDITOR: PCWSTR = w!("EXCEL6");
+
+    unsafe extern "system" fn on_sheet(
+        window: HWND,
+        message: u32,
+        first: WPARAM,
+        second: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: plain window calls on the thread that owns the windows.
+        unsafe {
+            if message == WM_GETOBJECT && second.0 as i32 == UiaRootObjectId {
+                let provider: IRawElementProviderSimple = SheetCell(window.0 as usize).into();
+                return UiaReturnRawElementProvider(window, first, second, &provider);
+            } else if message == WM_CHAR && first.0 >= 32 {
+                let mut area = RECT::default();
+                let mut corner = [POINT::default()];
+                let _ = GetClientRect(window, &mut area);
+                let _ = MapWindowPoints(Some(window), GetParent(window).ok(), &mut corner);
+                let editor = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    CELL_EDITOR,
+                    w!(""),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                    corner[0].x,
+                    corner[0].y,
+                    area.right,
+                    area.bottom,
+                    GetParent(window).ok(),
+                    None,
+                    None,
+                    None,
+                )
+                .expect("the box opens");
+                let _ = SetWindowPos(editor, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetFocus(Some(editor));
+                SUGGESTS.set(true);
+                return SendMessageW(editor, message, Some(first), Some(second));
+            }
+            DefWindowProcW(window, message, first, second)
+        }
+    }
+
+    unsafe extern "system" fn on_cell_editor(
+        window: HWND,
+        message: u32,
+        first: WPARAM,
+        second: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: plain window calls on the thread that owns the windows.
+        unsafe {
+            if message == WM_KEYDOWN && first.0 == usize::from(VK_DELETE.0) {
+                SUGGESTS.set(false);
+            } else if message == WM_KEYDOWN && first.0 == usize::from(VK_RETURN.0) {
+                let mut text = [0; 200];
+                let length = GetWindowTextW(window, &mut text) as usize;
+                let mut text = String::from_utf16_lossy(&text[..length]);
+                if text.starts_with('=') {
+                    text = "a formula".into();
+                } else if let Some(plain) = text.strip_prefix('\'') {
+                    text = plain.into();
+                }
+                if SUGGESTS.get() {
+                    text += "sauce";
+                }
+                SHEET_TEXT.set(text);
+                let _ = DestroyWindow(window);
+                return LRESULT(0);
+            }
+            CallWindowProcW(EDIT.get(), window, message, first, second)
         }
     }
 
@@ -411,6 +615,19 @@ mod app {
                 ..Default::default()
             });
             RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(on_sheet),
+                lpszClassName: w!("XLSpreadsheetCell"),
+                ..Default::default()
+            });
+            let mut edit = WNDCLASSW::default();
+            GetClassInfoW(None, w!("EDIT"), &mut edit).expect("Windows has text boxes");
+            EDIT.set(edit.lpfnWndProc);
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(on_cell_editor),
+                lpszClassName: CELL_EDITOR,
+                ..edit
+            });
+            RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(on_sleepy),
                 lpszClassName: w!("ZipsaySleepy"),
                 ..Default::default()
@@ -434,7 +651,7 @@ mod app {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 420,
-                674,
+                756,
                 None,
                 None,
                 None,
@@ -458,7 +675,7 @@ mod app {
                     None,
                     None,
                 );
-                top += height + 4;
+                top += height + 2;
                 control.expect("the control is made")
             };
             let (button, edit) = (w!("BUTTON"), w!("EDIT"));
@@ -471,6 +688,7 @@ mod app {
             add(button, w!("Tick"), id::TICK, BS_AUTOCHECKBOX, 26);
             add(w!("ZipsayBlocking"), w!("Blocking"), id::BLOCKING, 0, 26);
             add(w!("ZipsayCell"), w!("Cell"), id::CELL, 0, 20);
+            add(w!("XLSpreadsheetCell"), w!("Sheet"), id::SHEET, 0, 20);
             add(w!("ZipsaySleepy"), w!("Sleepy"), id::SLEEPY, 0, 20);
             add(button, w!("Choice"), id::CHOICE, BS_AUTORADIOBUTTON, 26);
             // A label right before a box gives the box its name.
@@ -481,6 +699,9 @@ mod app {
                 (w!("Stubborn"), id::STUBBORN, ES_AUTOHSCROLL, 22),
                 (w!("Fixed"), id::READ_ONLY, ES_READONLY, 22),
                 (w!("Password"), id::PASSWORD, ES_PASSWORD, 22),
+                (w!("Correcting"), id::CORRECTING, ES_AUTOHSCROLL, 22),
+                (w!("Jumpy"), id::JUMPY, ES_AUTOHSCROLL, 22),
+                (w!("Slow"), id::SLOW, ES_AUTOHSCROLL, 22),
             ] {
                 label += 1;
                 add(w!("STATIC"), name, label, 0, 16);
@@ -514,10 +735,14 @@ mod trial {
     use std::time::{Duration, Instant};
 
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_CONTROL, keybd_event,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BM_GETCHECK, FindWindowW, GetDlgItem, GetWindowThreadProcessId, HWND_TOPMOST,
-        LB_GETTOPINDEX, PostMessageW, SWP_NOACTIVATE, SendMessageW, SetWindowPos, WM_CLOSE,
-        WM_GETTEXT, WM_SETTEXT,
+        BM_GETCHECK, CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW, GetDlgItem,
+        GetWindowThreadProcessId, HWND_TOPMOST, LB_GETTOPINDEX, PostMessageW, SWP_NOACTIVATE,
+        SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos, WINDOW_EX_STYLE, WM_CLOSE,
+        WM_GETTEXT, WM_SETTEXT, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::{HSTRING, w};
     use zipsay_driver::act::{CannotAct, Proof, Towards};
@@ -528,6 +753,43 @@ mod trial {
     use super::{app, id};
 
     struct App(Child, HWND);
+
+    /// A window that takes the keyboard away.
+    struct InFront(HWND);
+
+    impl Drop for InFront {
+        fn drop(&mut self) {
+            // SAFETY: closes the window that this thread made.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    impl InFront {
+        fn open() -> Self {
+            let (class, name) = (w!("STATIC"), w!("In front"));
+            let style = WS_POPUP | WS_VISIBLE;
+            // SAFETY: a plain window, on this thread.
+            unsafe {
+                let window = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class,
+                    name,
+                    style,
+                    0,
+                    0,
+                    60,
+                    40,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                let window = window.expect("the window opens");
+                let _ = SetForegroundWindow(window);
+                Self(window)
+            }
+        }
+    }
 
     impl Drop for App {
         fn drop(&mut self) {
@@ -575,6 +837,13 @@ mod trial {
             let mut text = [0_u16; 300];
             let length = self.ask(id, WM_GETTEXT, text.len(), text.as_mut_ptr() as isize);
             String::from_utf16_lossy(&text[..length as usize])
+        }
+
+        /// Windows shows other programs an empty text for a password box, but
+        /// does tell how long the text is.
+        fn secret_length(&self) -> isize {
+            const EM_LINELENGTH: u32 = 0xC1;
+            self.ask(id::PASSWORD, EM_LINELENGTH, 0, 0)
         }
 
         fn rename(&self, id: i32, name: &str) {
@@ -703,8 +972,8 @@ mod trial {
             self.check("a read-only box", fixed, Err(CannotAct::Disabled));
             let secret = self.fill("Password", "hello");
             self.check("a password box", secret, Err(CannotAct::Secret));
-            let empty = self.app.text(id::PASSWORD).is_empty();
-            self.check("the password box is still empty", empty, true);
+            let length = self.app.secret_length();
+            self.check("the password box is still empty", length, 0);
 
             // It ignores the first request, so we ask for a place instead.
             for (towards, place) in [(Towards::Down, 10), (Towards::Down, 20), (Towards::Up, 10)] {
@@ -717,6 +986,7 @@ mod trial {
             }
 
             self.with_the_mouse();
+            self.with_the_keyboard();
 
             // It becomes another button between looking and pressing.
             let label = self.app.text(id::RESULT);
@@ -804,6 +1074,166 @@ mod trial {
             let grey = Self::place(&view, "Grey", &[]);
             let grey = self.eyes.click(&view, grey, Button::Left, never, send);
             self.check("a click on a grey button", grey, Err(CannotAct::Disabled));
+        }
+
+        /// Types into a box, and checks what it really holds. `allowed` is how many
+        /// groups may be sent before the person stops us.
+        fn types(
+            &mut self,
+            name: &str,
+            text: &str,
+            allowed: usize,
+        ) -> (Result<Proof, CannotAct>, usize) {
+            const BOXES: [i32; 3] = [50004, 50030, 50029];
+            let view = self.look();
+            let place = Self::place(&view, name, &BOXES);
+            let mut sent = 0;
+            let result = self.eyes.type_text(&view, place, text, never, |batch| {
+                sent += 1;
+                sent <= allowed && input::send(batch, 0x5A49_5053).is_ok()
+            });
+            (result, sent)
+        }
+
+        fn with_the_keyboard(&mut self) {
+            const ANY: usize = usize::MAX;
+            const EM_SETSEL: u32 = 0xB1;
+            self.app.rename(id::BOX, "");
+            let mut whole = String::new();
+            for text in [
+                "plain",
+                " سلام, 日本語 😀",
+                " and a longer text 👩‍👩‍👧 that takes a few groups.",
+            ] {
+                whole += text;
+                let (typed, _) = self.types("Box", text, ANY);
+                self.check("typing", typed, Ok(Proof::Seen));
+                let holds = self.app.text(id::BOX);
+                self.check("the typed text", holds, whole.clone());
+            }
+
+            // At "hell|one" it already looks as if "hello" was typed over the "o".
+            self.app.rename(id::SLOW, "one");
+            for wanted in ["helloone", "hellohelloone"] {
+                let (typed, _) = self.types("Slow", "hello", ANY);
+                self.check("a slow box", typed, Ok(Proof::Seen));
+                let holds = self.app.text(id::SLOW);
+                self.check("all of it is there", holds, wanted.into());
+            }
+            self.app.rename(id::SLOW, "");
+            let (typed, _) = self.types("Slow", "This takes more than two seconds.", ANY);
+            self.check("a long text in a slow box", typed, Ok(Proof::Seen));
+
+            // Typing replaces what is selected.
+            self.app.ask(id::BOX, EM_SETSEL, 0, 5);
+            whole.replace_range(..5, "new");
+            let (typed, _) = self.types("Box", "new", ANY);
+            self.check("over a selection", typed, Ok(Proof::Seen));
+            let holds = self.app.text(id::BOX);
+            self.check("only that was replaced", holds, whole.clone());
+
+            // Nothing may arrive in any of these.
+            for (name, text, wanted) in [
+                ("Box", "send\n", CannotAct::NotText),
+                ("Box", "next\tbox", CannotAct::NotText),
+                ("Password", "hello", CannotAct::Secret),
+                ("Fixed", "hello", CannotAct::Disabled),
+                ("Cell", "hello", CannotAct::Unsupported),
+            ] {
+                let typed = self.types(name, text, ANY);
+                self.check(name, typed, (Err(wanted), 0));
+            }
+            let holds = self.app.text(id::BOX);
+            self.check("the box is still the same", holds, whole);
+            let length = self.app.secret_length();
+            self.check("nothing was typed in the password box", length, 0);
+
+            let (corrected, _) = self.types("Correcting", "teh", ANY);
+            self.check("a box that corrects", corrected, Ok(Proof::Altered));
+            // It stops after the first group.
+            let stubborn = self.types("Stubborn", &"hello ".repeat(9), ANY);
+            self.check("typing in vain", stubborn, (Ok(Proof::Nothing), 1));
+            let jumpy = self.types("Jumpy", &"hello ".repeat(9), ANY);
+            let secret = (Err(CannotAct::Secret), 1);
+            self.check("a box that jumps to the password", jumpy, secret);
+            // Six letters are the rest of the only group.
+            let rest = self.app.secret_length();
+            self.check("the letters that went along", rest, 6);
+
+            self.app.rename(id::BOX, "");
+            let refused = self.types("Box", &"hello ".repeat(9), 0);
+            self.check("not allowed", refused, (Err(CannotAct::Refused), 1));
+            let halfway = self.types("Box", &"hello ".repeat(9), 2);
+            self.check("stopped halfway", halfway, (Err(CannotAct::Stopped), 3));
+            let holds = self.app.text(id::BOX);
+            self.check("only a part", holds, "hello ".repeat(9)[..32].into());
+
+            // It must not take the keyboard from another window.
+            let other = InFront::open();
+            let behind = self.types("Box", "hello", ANY);
+            let elsewhere = (Err(CannotAct::KeyboardElsewhere), 0);
+            self.check("a window at the back", behind, elsewhere);
+            drop(other);
+
+            // Together with Ctrl, letters would be shortcuts.
+            let ctrl = |flags| {
+                // SAFETY: only presses or releases Ctrl.
+                unsafe { keybd_event(VK_CONTROL.0 as u8, 0, flags, 0) };
+                sleep(Duration::from_millis(50));
+            };
+            ctrl(KEYBD_EVENT_FLAGS(0));
+            let held = self.types("Box", "hello", ANY);
+            ctrl(KEYEVENTF_KEYUP);
+            self.check("Ctrl is down", held, (Err(CannotAct::KeyHeldDown), 0));
+
+            for text in [
+                "Apple",
+                "=1+1",
+                "'quoted'",
+                "A text of a few groups. 😀 سلام",
+            ] {
+                let typed = self.types("Sheet", text, ANY).0;
+                self.check(text, typed, Ok(Proof::Seen));
+            }
+            let window = self.app.1;
+            for name in ["Box", "Sheet"] {
+                self.is_interrupted(name, || Some(InFront::open()));
+            }
+            self.is_interrupted("Sheet", || {
+                // As if the person chose another cell.
+                // SAFETY: only moves the test app's own little box.
+                unsafe {
+                    let editor = FindWindowExW(Some(window), None, app::CELL_EDITOR, None);
+                    let flags = SWP_NOACTIVATE | SWP_NOSIZE;
+                    let moved =
+                        editor.and_then(|editor| SetWindowPos(editor, None, 10, 5, 0, 0, flags));
+                    moved.expect("the box is open");
+                }
+                None
+            });
+        }
+
+        /// Something happens between two groups, so the second must not be sent.
+        fn is_interrupted(&mut self, name: &str, happens: impl Fn() -> Option<InFront>) {
+            const BOXES: [i32; 2] = [50004, 50029];
+            let view = self.look();
+            let place = Self::place(&view, name, &BOXES);
+            let mut other = None;
+            let mut sent = 0;
+            let text = "hello ".repeat(9);
+            let result = self.eyes.type_text(&view, place, &text, never, |batch| {
+                sent += 1;
+                if sent == 2 {
+                    return false;
+                }
+                let done = input::send(batch, 0x5A49_5053).is_ok();
+                sleep(Duration::from_millis(100));
+                other = happens();
+                done
+            });
+            let elsewhere = (Err(CannotAct::KeyboardElsewhere), 1);
+            self.check("interrupted", (result, sent), elsewhere);
+            drop(other);
         }
 
         fn opens_a_dialog(&mut self, name: &str) {
