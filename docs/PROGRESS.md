@@ -27,14 +27,15 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - The emergency stop, with a [trial](../crates/app/examples/stop_trial.rs) that stops a busy or frozen driver again and again
 - Stopping as soon as a person uses the mouse or keyboard, with a [trial](../crates/app/examples/takeover_trial.rs) that plays that person
 - The windows, each with a trial: the [command bar](../crates/app/examples/bar_trial.rs), the [approval window](../crates/app/examples/approval_trial.rs), and the [status line and the frame](../crates/app/examples/status_trial.rs) around what's about to be used
+- Reading what's in a window, with a [trial](../crates/driver/examples/see_trial.rs) that checks the app still works afterwards
 - Automatic checks on every change: formatting, tests on Windows, Mac and Linux, licences and known vulnerabilities
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Prototype: reading large windows without slowing them down
+- Prototype: pressing, filling in, clicking and scrolling, with a check that it worked
 
 **Next**
-- The driver decision: our own, or an existing library
+- The driver decision: compare ours with an existing library in five apps
 - A settings window, once there is something to set
 
 ## Decisions
@@ -111,6 +112,23 @@ We also played a person scrolling, typing, moving the mouse, tapping Shift and p
 **Tested:** in 95% of 50 tries on an 8 GB laptop, it was ready to type within 51 ms. It used 11 MB of memory. Urdu, Japanese and emoji came through correctly.
 **Not tested yet:** typing with an input method such as the Japanese one, screens with different scaling, and a full screen reader.
 **Cost:** it uses that memory all the time.
+
+### 16. Read a little at a time, starting where you are
+**Why:** asking for a whole window at once is faster, but it can freeze the app for good if one of its lists never ends. We ask for one thing at a time and stop after a quarter of a second. That's enough for roughly 70 to 200 things on our test laptop, so we start at the text box or button you're using and work outwards.
+**Tested:** on one 8 GB laptop, with up to 60 reads per app, and with the reading program ended halfway five times:
+
+| Window | Result |
+|---|---|
+| Test app with an endless list | Kept working. Asking for everything at once froze it |
+| Paint with "Edit colours" open | Always answered within a quarter of a second |
+| Excel with 20,000 rows | Always answered within a quarter of a second |
+| Chrome, page with 300 rows | Always answered within a quarter of a second |
+| Chrome, page with 5,000 rows | Stopped answering once per run, for about half a second |
+
+The pause on the largest page is Chrome preparing it for accessibility tools. It also happens when nothing reads the page.
+**Watch out:** in our first run on that page, Chrome stopped answering many times and 11 of our reads failed. It didn't happen again in the ten runs after that, and we don't know why it did.
+**Also learned:** Chrome only shows a page's content once a program asks for it. That took about 0.3 seconds on the smaller page and 5 to 8 on the largest.
+**Cost:** we may not see everything in a large window, so the app has to know that and look again elsewhere.
 
 ## Still open
 

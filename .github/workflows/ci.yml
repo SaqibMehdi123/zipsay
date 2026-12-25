@@ -58,6 +58,9 @@ jobs:
       - name: Keep the status line and the frame out of the way
         if: runner.os == 'Windows'
         run: ./target/debug/examples/status_trial.exe
+      - name: Read a window that has no end without freezing it
+        if: runner.os == 'Windows'
+        run: ./target/debug/examples/see_trial.exe
 
   dependencies:
     name: Licences and known vulnerabilities

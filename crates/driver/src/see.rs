@@ -1,0 +1,399 @@
+//! Reads what a window contains, the way a screen reader does.
+//!
+//! It asks for **one element at a time**. Asking for a whole window or a whole
+//! list at once is two to three times faster, but some apps then never finish
+//! answering and stay frozen, even after we have given up. Paint does this.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationTreeWalker, TreeScope_Element, UIA_BoundingRectanglePropertyId,
+    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ImageControlTypeId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
+    UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IsWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
+};
+
+/// An app that can't answer an empty message this quickly is in trouble.
+pub const HEALTHY_WITHIN: Duration = Duration::from_millis(250);
+
+/// When to stop looking. Some windows have no end.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub time: Duration,
+    pub elements: usize,
+    /// So that one endless list can't use up everything.
+    pub children: usize,
+    pub depth: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            time: Duration::from_millis(250),
+            elements: 250,
+            children: 50,
+            depth: 40,
+        }
+    }
+}
+
+/// One thing in a window.
+#[derive(Clone)]
+pub struct Element {
+    /// What it is inside of, as a place in [`View::elements`]. The outermost
+    /// one has none.
+    pub parent: Option<usize>,
+    pub kind: UIA_CONTROLTYPE_ID,
+    pub name: String,
+    /// In real screen pixels.
+    pub area: RECT,
+    pub enabled: bool,
+    pub focused: bool,
+    /// A password box. Never read or fill in one of these.
+    pub secret: bool,
+}
+
+/// Leaves out the name, so that a log can't show what's on the screen.
+impl fmt::Debug for Element {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Element")
+            .field("kind", &self.kind.0)
+            .field("name", &"hidden")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub struct View {
+    pub elements: Vec<Element>,
+    /// False when a limit was reached, so there may be more.
+    pub complete: bool,
+    pub took: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotLook {
+    /// The window has been closed.
+    Gone,
+    /// The app is stuck. Leave it alone and tell the person.
+    NotAnswering,
+    /// Zipsay was stopped.
+    Stopped,
+    /// Windows wouldn't let us.
+    Refused,
+}
+
+/// Keep one of these, because starting it takes a while.
+pub struct Eyes {
+    automation: IUIAutomation,
+    walker: IUIAutomationTreeWalker,
+    wanted: IUIAutomationCacheRequest,
+}
+
+impl Eyes {
+    pub fn open() -> windows::core::Result<Self> {
+        // SAFETY: plain calls. Starting COM twice on a thread does no harm.
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let automation: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            // One stuck answer can't hold us up for long.
+            let patience = HEALTHY_WITHIN.as_millis() as u32;
+            automation.SetConnectionTimeout(patience)?;
+            automation.SetTransactionTimeout(patience)?;
+
+            let automation: IUIAutomation = automation.into();
+            let wanted = automation.CreateCacheRequest()?;
+            wanted.SetTreeScope(TreeScope_Element)?;
+            for property in [
+                UIA_ControlTypePropertyId,
+                UIA_NamePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_IsEnabledPropertyId,
+                UIA_IsOffscreenPropertyId,
+                UIA_IsPasswordPropertyId,
+                UIA_HasKeyboardFocusPropertyId,
+            ] {
+                wanted.AddProperty(property)?;
+            }
+            Ok(Self {
+                walker: automation.ControlViewWalker()?,
+                automation,
+                wanted,
+            })
+        }
+    }
+
+    /// Reads a window until it is finished or reaches a limit. Things that are
+    /// scrolled out of sight are left out. `stopped` is asked before every step.
+    pub fn look(
+        &self,
+        window: HWND,
+        from: From,
+        limits: &Limits,
+        stopped: impl Fn() -> bool,
+    ) -> Result<View, CannotLook> {
+        let started = Instant::now();
+        is_healthy(window)?;
+        let mut look = Look {
+            eyes: self,
+            limits,
+            stopped,
+            started,
+            view: View {
+                elements: Vec::new(),
+                complete: true,
+                took: Duration::ZERO,
+            },
+        };
+        // SAFETY: plain calls on objects that Windows gave us. A window that is
+        // gone only leads to an error.
+        let top = unsafe {
+            self.automation
+                .ElementFromHandleBuildCache(window, &self.wanted)
+        };
+        let top = top.map_err(|_| CannotLook::Refused)?;
+        let focus = match from {
+            From::Top => None,
+            From::Focus => look.way_up_from_focus(&top)?,
+        };
+        match focus {
+            None => {
+                look.add(&top, None);
+                look.inside(top, 0, None)?;
+            }
+            Some(way_up) => look.outwards(way_up)?,
+        }
+        is_healthy(window)?;
+        look.view.took = started.elapsed();
+        Ok(look.view)
+    }
+}
+
+/// Where to begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// From the window down.
+    Top,
+    /// Where the person is, and then outwards. If the focus is in another
+    /// window, this begins at the top.
+    Focus,
+}
+
+struct Look<'a, S> {
+    eyes: &'a Eyes,
+    limits: &'a Limits,
+    stopped: S,
+    started: Instant,
+    view: View,
+}
+
+impl<S: Fn() -> bool> Look<'_, S> {
+    /// True when there is no room or time for more.
+    fn is_over(&mut self) -> Result<bool, CannotLook> {
+        if (self.stopped)() {
+            return Err(CannotLook::Stopped);
+        }
+        let over = self.view.elements.len() >= self.limits.elements
+            || self.started.elapsed() >= self.limits.time;
+        if over {
+            self.view.complete = false;
+        }
+        Ok(over)
+    }
+
+    fn add(&mut self, element: &IUIAutomationElement, parent: Option<usize>) -> usize {
+        self.view.elements.push(describe(element, parent));
+        self.view.elements.len() - 1
+    }
+
+    /// Runs one question. `None` means that there is no such element.
+    fn ask(
+        &self,
+        question: impl FnOnce(
+            &IUIAutomationTreeWalker,
+            &IUIAutomationCacheRequest,
+        ) -> windows::core::Result<IUIAutomationElement>,
+    ) -> Result<Option<IUIAutomationElement>, CannotLook> {
+        let asked = Instant::now();
+        match question(&self.eyes.walker, &self.eyes.wanted) {
+            Ok(element) => Ok(Some(element)),
+            // "There is none" is an error too, but it comes at once.
+            Err(_) if asked.elapsed() >= HEALTHY_WITHIN => Err(CannotLook::NotAnswering),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn are_same(&self, one: &IUIAutomationElement, other: &IUIAutomationElement) -> bool {
+        // SAFETY: a plain call on objects that Windows gave us.
+        let same = unsafe { self.eyes.automation.CompareElements(one, other) };
+        same.is_ok_and(|same| same.as_bool())
+    }
+
+    /// The focused element and everything around it, up to the window.
+    fn way_up_from_focus(
+        &mut self,
+        top: &IUIAutomationElement,
+    ) -> Result<Option<Vec<IUIAutomationElement>>, CannotLook> {
+        let automation = &self.eyes.automation;
+        // SAFETY: a plain call on an object that Windows gave us.
+        let mut next =
+            self.ask(|_, wanted| unsafe { automation.GetFocusedElementBuildCache(wanted) })?;
+        let mut way_up = Vec::new();
+        while let Some(element) = next {
+            if self.are_same(&element, top) {
+                way_up.push(element);
+                return Ok(Some(way_up));
+            }
+            if way_up.len() >= self.limits.depth || self.is_over()? {
+                break;
+            }
+            // SAFETY: as above.
+            next = self.ask(|walker, wanted| unsafe {
+                walker.GetParentElementBuildCache(&element, wanted)
+            })?;
+            way_up.push(element);
+        }
+        // It belongs to another window.
+        Ok(None)
+    }
+
+    /// Reads the innermost element, then the rest of what surrounds it, and so on.
+    fn outwards(&mut self, way_up: Vec<IUIAutomationElement>) -> Result<(), CannotLook> {
+        let mut done: Option<(IUIAutomationElement, usize)> = None;
+        for element in way_up {
+            let index = self.add(&element, None);
+            if let Some((_, inner)) = &done {
+                self.view.elements[*inner].parent = Some(index);
+            }
+            let inner = done.as_ref().map(|(element, _)| element);
+            self.inside(element.clone(), index, inner)?;
+            done = Some((element, index));
+        }
+        Ok(())
+    }
+
+    /// Reads everything inside an element, level by level, except for `known`.
+    fn inside(
+        &mut self,
+        outer: IUIAutomationElement,
+        index: usize,
+        known: Option<&IUIAutomationElement>,
+    ) -> Result<(), CannotLook> {
+        let mut waiting = VecDeque::from([(outer, index, 0)]);
+        while let Some((parent, index, depth)) = waiting.pop_front() {
+            if depth >= self.limits.depth {
+                self.view.complete = false;
+                continue;
+            }
+            let mut previous: Option<IUIAutomationElement> = None;
+            for count in 0.. {
+                if self.is_over()? {
+                    return Ok(());
+                }
+                if count >= self.limits.children {
+                    self.view.complete = false;
+                    break;
+                }
+                // SAFETY: plain calls on objects that Windows gave us. Each one
+                // asks for a single element.
+                let next = self.ask(|walker, wanted| unsafe {
+                    match &previous {
+                        None => walker.GetFirstChildElementBuildCache(&parent, wanted),
+                        Some(previous) => walker.GetNextSiblingElementBuildCache(previous, wanted),
+                    }
+                })?;
+                let Some(next) = next else { break };
+                let is_known = depth == 0 && known.is_some_and(|known| self.are_same(known, &next));
+                if !is_known && is_in_sight(&next) {
+                    let place = self.add(&next, Some(index));
+                    if can_hold_things(self.view.elements[place].kind) {
+                        waiting.push_back((next.clone(), place, depth + 1));
+                    }
+                }
+                previous = Some(next);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// These say everything themselves. Looking inside would cost as much as
+/// reading another element.
+fn can_hold_things(kind: UIA_CONTROLTYPE_ID) -> bool {
+    ![
+        UIA_ButtonControlTypeId,
+        UIA_CheckBoxControlTypeId,
+        UIA_ImageControlTypeId,
+        UIA_ProgressBarControlTypeId,
+        UIA_RadioButtonControlTypeId,
+        UIA_ScrollBarControlTypeId,
+        UIA_SeparatorControlTypeId,
+        UIA_SliderControlTypeId,
+        UIA_TextControlTypeId,
+        UIA_ThumbControlTypeId,
+        UIA_TitleBarControlTypeId,
+    ]
+    .contains(&kind)
+}
+
+/// Whether the app still answers.
+pub fn is_healthy(window: HWND) -> Result<(), CannotLook> {
+    // SAFETY: an empty message, with no answer to store.
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() {
+            return Err(CannotLook::Gone);
+        }
+        let answered = SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            HEALTHY_WITHIN.as_millis() as u32,
+            None,
+        );
+        if answered.0 == 0 {
+            Err(CannotLook::NotAnswering)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn is_in_sight(element: &IUIAutomationElement) -> bool {
+    // SAFETY: reads what was already fetched.
+    !unsafe { element.CachedIsOffscreen() }.is_ok_and(|away| away.as_bool())
+}
+
+fn describe(element: &IUIAutomationElement, parent: Option<usize>) -> Element {
+    // SAFETY: reads what was already fetched, so nothing here can wait.
+    unsafe {
+        let secret = element.CachedIsPassword().is_ok_and(|yes| yes.as_bool());
+        let name = element.CachedName().unwrap_or_default();
+        Element {
+            parent,
+            kind: element.CachedControlType().unwrap_or_default(),
+            name: String::from_utf16_lossy(&name),
+            area: element.CachedBoundingRectangle().unwrap_or_default(),
+            enabled: element.CachedIsEnabled().is_ok_and(|yes| yes.as_bool()),
+            focused: element
+                .CachedHasKeyboardFocus()
+                .is_ok_and(|yes| yes.as_bool()),
+            secret,
+        }
+    }
+}

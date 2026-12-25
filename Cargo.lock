@@ -181,6 +181,7 @@ name = "zipsay-driver"
 version = "0.0.1"
 dependencies = [
  "windows",
+ "windows-core",
 ]
 
 [[package]]
