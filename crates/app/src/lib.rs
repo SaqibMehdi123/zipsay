@@ -4,6 +4,7 @@
 pub mod session;
 pub mod supervisor;
 pub mod turn;
+pub mod ui;
 mod watcher;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

@@ -26,11 +26,12 @@ Last updated: 25 December 2026. Current phase: **1, prototypes**. There is no ap
 - The code that sends keyboard and mouse input, and a [probe](../crates/driver/examples/tag_probe.rs) that checks we can recognise it afterwards
 - The emergency stop, with a [trial](../crates/app/examples/stop_trial.rs) that stops a busy or frozen driver again and again
 - Stopping as soon as a person uses the mouse or keyboard, with a [trial](../crates/app/examples/takeover_trial.rs) that plays that person
+- The command bar and the approval window, each with a trial ([bar](../crates/app/examples/bar_trial.rs), [approval](../crates/app/examples/approval_trial.rs))
 - Automatic checks on every change: formatting, tests on Windows, Mac and Linux, licences and known vulnerabilities
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
 **In progress**
-- Prototype: the command bar and the approval window
+- Prototype: the rest of the windows, meaning the status line, the frame around what's about to be clicked, and settings
 
 **Next**
 - Prototype: reading large windows without slowing them down
@@ -97,6 +98,18 @@ We also played a person scrolling, typing, moving the mouse, tapping Shift and p
 **Tested:** 1,000 stops in a row on one Windows 11 laptop, half of them with the program frozen first. Nothing was pressed later than 57 ms after a stop, and every key was let go within 127 ms. The slowest stop took 155 ms to finish completely. Shorter runs with the real stop key, and with half the processor kept busy, passed too.
 **Not tested yet:** pressing the stop key while an app with administrator rights is in front, and other computers.
 **Cost:** two programs to keep in step, and a short wait to start a new one.
+
+### 14. Only a person can say yes
+**Why:** a risky action waits for your yes, so nothing else may be able to give it. Any program can tell a normal Windows button that it was clicked. Ours asks Windows where each press really came from, and ignores the ones that programs send. It also ignores the first moment after the window appears, makes you scroll through long text first, and asks for a longer press when something can't be undone. Hidden characters are shown, so a program can't be made to look like a photo.
+**Tested:** fake clicks, fake key presses, messages to the button and presses through Windows' accessibility tools were all refused. With the check switched off, the first fake click got through, so the check is what stops them.
+**Not tested yet:** the on-screen keyboard and other assistive tools. Windows says it treats trusted ones like real input, which is what we want.
+**Cost:** a button we draw ourselves.
+
+### 15. The bar is always ready, but hidden
+**Why:** making a window takes time, and showing one doesn't. It opens with Ctrl + Shift + Space and gives the focus back when you're done.
+**Tested:** in 95% of 50 tries on an 8 GB laptop, it was ready to type within 51 ms. It used 11 MB of memory. Urdu, Japanese and emoji came through correctly.
+**Not tested yet:** typing with an input method such as the Japanese one, screens with different scaling, and a full screen reader.
+**Cost:** it uses that memory all the time.
 
 ## Still open
 

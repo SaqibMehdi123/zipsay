@@ -49,6 +49,12 @@ jobs:
       - name: Stop when a person takes over, and only then
         if: runner.os == 'Windows'
         run: ./target/debug/examples/takeover_trial.exe 20
+      - name: Open the command bar quickly and give the focus back
+        if: runner.os == 'Windows'
+        run: ./target/debug/examples/bar_trial.exe 30
+      - name: Refuse every fake approval
+        if: runner.os == 'Windows'
+        run: ./target/debug/examples/approval_trial.exe
 
   dependencies:
     name: Licences and known vulnerabilities
