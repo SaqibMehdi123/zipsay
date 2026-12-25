@@ -147,7 +147,7 @@ The pause on the largest page is Chrome preparing it for accessibility tools. It
 
 **Excel's cells pretend:** they accept a text and give it back when asked, but it never reaches the sheet. So we only fill in real text boxes this way.
 **Watch out:** once, a check in Chrome took 5 seconds instead of 1. We couldn't make it happen again. The first look at an app that has just opened also shows very little.
-Once, Notepad said it was already scrolled to the end when it wasn't. That didn't come back in 41 more tries.
+Once, Notepad said it was already scrolled to the end when it wasn't. That didn't come back in 33 more tries.
 **Cost:** a button can do anything, so often we can only say that something changed after the press.
 
 ### 18. The mouse is the last resort
