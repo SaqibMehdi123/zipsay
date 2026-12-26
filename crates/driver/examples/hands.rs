@@ -11,11 +11,13 @@
 //! 132456  type    50029   B2      Some text
 //! 132456  down    0       Colours
 //! 132456  click   50029   B2
-//! 132456  wheel down  50028   Grid
+//! 132456  wheel down  0   Files
 //! ```
 //!
 //! A cell in Excel is found by its address, even if it's out of view.
-//! In a text, `\n` starts a new line. Every answer has how long the look and the action took, in milliseconds.
+//! In a text, `\n` starts a new line. Every answer has how long the look and
+//! the action took, and last how long it took to know what the window is like
+//! afterwards, all in milliseconds.
 
 #[cfg(not(windows))]
 fn main() {
@@ -45,7 +47,7 @@ mod hands {
 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use zipsay_driver::act::Towards;
+    use zipsay_driver::act::{Done, Towards};
     use zipsay_driver::batch::{Batch, Button};
     use zipsay_driver::input;
     use zipsay_driver::see::{Eyes, From, Limits, View};
@@ -83,19 +85,23 @@ mod hands {
         const CELL: i32 = 50029;
         if kind == CELL {
             let started = Instant::now();
-            let result = if command == "type" {
-                eyes.type_in_cell(window, name, parts.next()?, never, send)
-            } else {
-                eyes.choose_cell(window, name)
+            let result = match command {
+                "type" | "fill" => eyes.type_in_cell(window, name, parts.next()?, never, send),
+                "press" | "click" => eyes.choose_cell(window, name),
+                _ => return None,
             };
             let acted = started.elapsed().as_millis();
-            return Some(format!("{result:?}\t{looked}\t{acted}"));
+            let started = Instant::now();
+            let _ = eyes.look(window, From::Top, &quick, never);
+            let again = started.elapsed().as_millis();
+            return Some(format!("{result:?}\t{looked}\t{acted}\t\t\t{again}"));
         }
         let mut place = find(&view);
-        if place.is_none() && !view.complete {
+        if place.is_none() && (view.closed || !view.complete) {
             let longer = Limits {
                 time: Duration::from_secs(1),
                 elements: 1000,
+                thorough: true,
                 ..quick
             };
             if let Ok(more) = eyes.look(window, From::Top, &longer, never) {
@@ -111,23 +117,40 @@ mod hands {
         // SAFETY: only asks which window is in front.
         let in_front = unsafe { GetForegroundWindow() } == window;
         let started = Instant::now();
+        let mut now = None;
+        let mut keep = |done: Done| {
+            now = done.now;
+            done.proof
+        };
         let result = match command {
-            "press" => eyes.press(&view, place, never),
+            "press" => eyes.press(&view, place, never).map(&mut keep),
             "fill" => {
                 let text = parts.next()?.replace("\\n", "\n");
                 eyes.set_text(&view, place, &text, never)
             }
             "type" => eyes.type_text(&view, place, parts.next()?, never, send),
             "down" => eyes.scroll(&view, place, Towards::Down, never),
-            "click" => eyes.click(&view, place, Button::Left, never, send),
-            "wheel down" => eyes.wheel(&view, place, Towards::Down, never, send),
-            "wheel up" => eyes.wheel(&view, place, Towards::Up, never, send),
+            "click" => eyes
+                .click(&view, place, Button::Left, never, send)
+                .map(&mut keep),
+            "wheel down" => eyes
+                .wheel(&view, place, Towards::Down, never, send)
+                .map(&mut keep),
+            "wheel up" => eyes
+                .wheel(&view, place, Towards::Up, never, send)
+                .map(&mut keep),
             "up" => eyes.scroll(&view, place, Towards::Up, never),
             _ => return None,
         };
         let acted = started.elapsed().as_millis();
+        // The next step needs to know what the window is like now.
+        let started = Instant::now();
+        if now.is_none() {
+            let _ = eyes.look(window, From::Top, &quick, never);
+        }
+        let again = started.elapsed().as_millis();
         Some(format!(
-            "{result:?}\t{looked}\t{acted}\t{place}\t{in_front}"
+            "{result:?}\t{looked}\t{acted}\t{place}\t{in_front}\t{again}"
         ))
     }
 

@@ -31,6 +31,21 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(1);
 pub(crate) const SOON: Duration = Duration::from_millis(250);
 const LOOK_AGAIN: Duration = Duration::from_millis(15);
 
+/// How an action went.
+#[derive(Debug)]
+pub struct Done {
+    pub proof: Proof,
+    /// The window as it is now, if finding out took a whole new look at it. The
+    /// next action can begin with this one.
+    pub now: Option<View>,
+}
+
+impl std::convert::From<Proof> for Done {
+    fn from(proof: Proof) -> Self {
+        Self { proof, now: None }
+    }
+}
+
 /// What we saw afterwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Proof {
@@ -103,11 +118,13 @@ pub(crate) fn why(error: &Error) -> CannotAct {
 }
 
 /// An action that opens a dialog may not return until the dialog is closed.
-/// Then we stop waiting, and look for the result as usual.
-pub(crate) fn unless_busy(result: windows::core::Result<()>) -> Result<(), CannotAct> {
+/// Then we stop waiting, and look for the result as usual. False means that the
+/// app hasn't said that it's done, so it may still do it later.
+pub(crate) fn unless_busy(result: windows::core::Result<()>) -> Result<bool, CannotAct> {
     match result {
-        Err(error) if error.code().0 as u32 != UIA_E_TIMEOUT => Err(why(&error)),
-        _ => Ok(()),
+        Ok(()) => Ok(true),
+        Err(error) if error.code().0 as u32 == UIA_E_TIMEOUT => Ok(false),
+        Err(error) => Err(why(&error)),
     }
 }
 
@@ -155,8 +172,26 @@ fn point_and(
     }
 }
 
-fn proof(seen: bool) -> Proof {
-    if seen { Proof::Seen } else { Proof::Nothing }
+/// Waits for the result of something we asked for. We only say that nothing
+/// happened if the app was done with it, and then told us that nothing changed.
+/// Otherwise it may still happen, and doing it again could do it twice.
+fn result_of(
+    done: bool,
+    stopped: &impl Fn() -> bool,
+    mut check: impl FnMut() -> windows::core::Result<bool>,
+) -> Result<Proof, CannotAct> {
+    let mut last = Ok(false);
+    let seen = wait_for(stopped, PATIENCE, || {
+        last = check();
+        matches!(last, Ok(true))
+    })?;
+    match last {
+        _ if seen => Ok(Proof::Seen),
+        // Choosing something can also close the list it's in.
+        Err(error) if why(&error) == CannotAct::Gone => Ok(Proof::SomethingChanged),
+        Ok(_) if done => Ok(Proof::Nothing),
+        _ => Err(CannotAct::NotAnswering),
+    }
 }
 
 unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
@@ -280,27 +315,27 @@ impl Eyes {
         view: &View,
         which: usize,
         stopped: impl Fn() -> bool,
-    ) -> Result<Proof, CannotAct> {
+    ) -> Result<Done, CannotAct> {
         let it = self.still_the_same(view, which, &stopped)?;
         // SAFETY: plain calls on objects that Windows gave us.
         unsafe {
             if let Some(tick) = ability::<IUIAutomationTogglePattern>(&it, UIA_TogglePatternId) {
                 let before = tick.CurrentToggleState().map_err(|e| why(&e))?;
-                unless_busy(tick.Toggle())?;
-                let changed = || tick.CurrentToggleState().is_ok_and(|now| now != before);
-                return wait_for(&stopped, PATIENCE, changed).map(proof);
+                let done = unless_busy(tick.Toggle())?;
+                let changed = || tick.CurrentToggleState().map(|now| now != before);
+                return result_of(done, &stopped, changed).map(Done::from);
             }
             let item: Option<IUIAutomationSelectionItemPattern> =
                 ability(&it, UIA_SelectionItemPatternId);
             if let Some(item) = item {
-                unless_busy(item.Select())?;
-                let chosen = || item.CurrentIsSelected().is_ok_and(|yes| yes.as_bool());
-                return wait_for(&stopped, PATIENCE, chosen).map(proof);
+                let done = unless_busy(item.Select())?;
+                let chosen = || item.CurrentIsSelected().map(|yes| yes.as_bool());
+                return result_of(done, &stopped, chosen).map(Done::from);
             }
             if let Some(button) = ability::<IUIAutomationInvokePattern>(&it, UIA_InvokePatternId) {
                 let signs = window_signs(view.window);
-                unless_busy(button.Invoke())?;
-                return self.look_for_change(view, which, &stopped, signs);
+                let done = unless_busy(button.Invoke())?;
+                return self.look_for_change(view, which, done, &stopped, signs);
             }
             let menu: Option<IUIAutomationExpandCollapsePattern> =
                 ability(&it, UIA_ExpandCollapsePatternId);
@@ -309,16 +344,13 @@ impl Eyes {
                 if before == ExpandCollapseState_LeafNode {
                     return Err(CannotAct::Unsupported);
                 }
-                unless_busy(if before == ExpandCollapseState_Collapsed {
+                let done = unless_busy(if before == ExpandCollapseState_Collapsed {
                     menu.Expand()
                 } else {
                     menu.Collapse()
                 })?;
-                let changed = || {
-                    let now = menu.CurrentExpandCollapseState();
-                    now.is_ok_and(|now| now != before)
-                };
-                return wait_for(&stopped, PATIENCE, changed).map(proof);
+                let changed = || menu.CurrentExpandCollapseState().map(|now| now != before);
+                return result_of(done, &stopped, changed).map(Done::from);
             }
         }
         Err(CannotAct::Unsupported)
@@ -329,16 +361,20 @@ impl Eyes {
         &self,
         before: &View,
         which: usize,
+        done: bool,
         stopped: &impl Fn() -> bool,
         mut quick_sign: impl FnMut() -> Option<Proof>,
-    ) -> Result<Proof, CannotAct> {
+    ) -> Result<Done, CannotAct> {
         let started = Instant::now();
+        let mut is_sure = false;
         while started.elapsed() < PATIENCE {
+            let mut seen = None;
+            is_sure = done;
             if stopped() {
                 return Err(CannotAct::Stopped);
             }
             if let Some(proof) = quick_sign() {
-                return Ok(proof);
+                return Ok(proof.into());
             }
             let changed = match self.still_the_same(before, which, stopped) {
                 // A dialog may have made it unavailable, or closed it.
@@ -346,19 +382,33 @@ impl Eyes {
                 Err(error @ (CannotAct::Stopped | CannotAct::NotAnswering)) => return Err(error),
                 // We have acted already, so any other problem only means that we
                 // must look again. Excel often has one right after scrolling.
-                _ => match self.look(before.window, From::Top, &Limits::default(), stopped) {
-                    Ok(now) => now.differs_from(before),
+                _ => match self.look(before.window, From::Top, &before.limits, stopped) {
+                    Ok(now) => {
+                        let differs = now.differs_from(before);
+                        seen = Some(now);
+                        differs
+                    }
                     Err(CannotLook::Gone) => true,
-                    Err(CannotLook::Refused) => false,
+                    Err(CannotLook::Refused) => {
+                        is_sure = false;
+                        false
+                    }
                     Err(error) => return Err(error.into()),
                 },
             };
             if changed {
-                return Ok(Proof::SomethingChanged);
+                return Ok(Done {
+                    proof: Proof::SomethingChanged,
+                    now: seen,
+                });
             }
             sleep(LOOK_AGAIN);
         }
-        Ok(Proof::Nothing)
+        if is_sure {
+            Ok(Proof::Nothing.into())
+        } else {
+            Err(CannotAct::NotAnswering)
+        }
     }
 
     /// Finds a spot on it that nothing else covers.
@@ -427,13 +477,13 @@ impl Eyes {
         button: Button,
         stopped: impl Fn() -> bool,
         send: impl FnOnce(&Batch) -> bool,
-    ) -> Result<Proof, CannotAct> {
+    ) -> Result<Done, CannotAct> {
         let it = self.still_the_same(view, which, &stopped)?;
         let before = condition(&it);
         let mut signs = window_signs(view.window);
         let spot = self.aim(view, &it)?;
         point_and(spot, Input::Click(button), send)?;
-        self.look_for_change(view, which, &stopped, || {
+        self.look_for_change(view, which, true, &stopped, || {
             if condition(&it) != before {
                 Some(Proof::Seen)
             } else {
@@ -450,7 +500,7 @@ impl Eyes {
         towards: Towards,
         stopped: impl Fn() -> bool,
         send: impl FnOnce(&Batch) -> bool,
-    ) -> Result<Proof, CannotAct> {
+    ) -> Result<Done, CannotAct> {
         let it = self.still_the_same(view, which, &stopped)?;
         let spot = self.aim(view, &it)?;
         let notches = match towards {
@@ -464,7 +514,7 @@ impl Eyes {
         let under_before = under(spot);
         point_and(spot, Input::Wheel(notches * 120), send)?;
         let old = &view.elements[which];
-        self.look_for_change(view, which, &stopped, || {
+        self.look_for_change(view, which, true, &stopped, || {
             if let (Some(before), Some(now)) = (&under_before, under(spot))
                 && !looks_the_same(before, &now)
             {
@@ -499,13 +549,13 @@ impl Eyes {
             if value.CurrentIsReadOnly().map_err(|e| why(&e))?.as_bool() {
                 return Err(CannotAct::Disabled);
             }
-            unless_busy(value.SetValue(&BSTR::from(text)))?;
+            let done = unless_busy(value.SetValue(&BSTR::from(text)))?;
             let wanted = plain_lines(text);
             let holds_it = || {
-                let now = value.CurrentValue();
-                now.is_ok_and(|now| plain_lines(&String::from_utf16_lossy(&now)) == wanted)
+                let now = value.CurrentValue()?;
+                Ok(plain_lines(&String::from_utf16_lossy(&now)) == wanted)
             };
-            wait_for(&stopped, PATIENCE, holds_it).map(proof)
+            result_of(done, &stopped, holds_it)
         }
     }
 
@@ -551,23 +601,23 @@ impl Eyes {
             if (before - end).abs() < 0.01 {
                 return Err(CannotAct::AtTheEnd);
             }
-            unless_busy(area.Scroll(ScrollAmount_NoAmount, amount))?;
+            let mut done = unless_busy(area.Scroll(ScrollAmount_NoAmount, amount))?;
             let moved = || {
-                place().is_ok_and(|now| match towards {
+                place().map(|now| match towards {
                     Towards::Up => now < before,
                     Towards::Down => now > before,
                 })
             };
-            if wait_for(&stopped, SOON, moved)? {
+            if wait_for(&stopped, SOON, || matches!(moved(), Ok(true)))? {
                 return Ok(Proof::Seen);
             }
             // Notepad sometimes ignores the first request. Now we ask for an exact
             // place, so that a first request that was only slow isn't added to it.
             if let Ok(shown) = area.CurrentVerticalViewSize() {
                 let there = a_page_on(before, shown, towards);
-                unless_busy(area.SetScrollPercent(UIA_ScrollPatternNoScroll, there))?;
+                done &= unless_busy(area.SetScrollPercent(UIA_ScrollPatternNoScroll, there))?;
             }
-            wait_for(&stopped, PATIENCE, moved).map(proof)
+            result_of(done, &stopped, moved)
         }
     }
 }

@@ -13,15 +13,17 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
-    IUIAutomationTreeWalker, TreeScope_Element, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId,
-    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId,
-    UIA_ImageControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_ProgressBarControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId,
-    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId,
-    UIA_TitleBarControlTypeId,
+    CUIAutomation8, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomation2,
+    IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTreeWalker, TreeScope_Element,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_HasKeyboardFocusPropertyId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
+    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId,
+    UIA_TreeItemControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
@@ -40,6 +42,9 @@ pub struct Limits {
     /// So that one endless list can't use up everything.
     pub children: usize,
     pub depth: usize,
+    /// Also look inside things that rarely hold anything new, or that take longer
+    /// to read than everything else, such as the toolbars of Office apps.
+    pub thorough: bool,
 }
 
 impl Default for Limits {
@@ -49,6 +54,7 @@ impl Default for Limits {
             elements: 250,
             children: 50,
             depth: 40,
+            thorough: false,
         }
     }
 }
@@ -87,6 +93,9 @@ pub struct View {
     /// Which cells of a sheet in Excel are in view, such as "$A$1:$T$25". They
     /// aren't among the elements, and can be chosen by their address.
     pub cells: Option<String>,
+    pub(crate) limits: Limits,
+    /// Whether a thorough look would look inside more things.
+    pub closed: bool,
     /// False when a limit was reached, so there may be more.
     pub complete: bool,
     pub took: Duration,
@@ -171,6 +180,7 @@ impl Eyes {
                 UIA_IsPasswordPropertyId,
                 UIA_HasKeyboardFocusPropertyId,
                 UIA_ClassNamePropertyId,
+                UIA_ExpandCollapseExpandCollapseStatePropertyId,
             ] {
                 wanted.AddProperty(property)?;
             }
@@ -267,6 +277,8 @@ impl<'a, S: Fn() -> bool> Look<'a, S> {
                 handles: Vec::new(),
                 window,
                 cells: None,
+                limits: *limits,
+                closed: false,
                 complete: true,
                 took: Duration::ZERO,
             },
@@ -375,6 +387,10 @@ impl<'a, S: Fn() -> bool> Look<'a, S> {
                 self.view.cells = cells_in_view(self.view.window);
                 continue;
             }
+            if !self.limits.thorough && is_office_toolbar(&parent) {
+                self.view.closed = true;
+                continue;
+            }
             if depth >= self.limits.depth {
                 self.view.complete = false;
                 continue;
@@ -400,7 +416,12 @@ impl<'a, S: Fn() -> bool> Look<'a, S> {
                 let is_known = depth == 0 && known.is_some_and(|known| self.are_same(known, &next));
                 if !is_known && is_in_sight(&next) {
                     let place = self.add(&next, Some(index));
-                    if can_hold_things(self.view.elements[place].kind) {
+                    let element = &self.view.elements[place];
+                    if !can_hold_things(element.kind) {
+                        // It says everything itself.
+                    } else if !self.limits.thorough && only_repeats(&next, element) {
+                        self.view.closed = true;
+                    } else {
                         waiting.push_back((next.clone(), place, depth + 1));
                     }
                 }
@@ -411,8 +432,33 @@ impl<'a, S: Fn() -> bool> Look<'a, S> {
     }
 }
 
-/// These say everything themselves. Looking inside would cost as much as
-/// reading another element.
+fn is_office_toolbar(it: &IUIAutomationElement) -> bool {
+    class(it) == "MsoCommandBar"
+}
+
+/// What kind of thing the app itself calls it. This doesn't depend on the language.
+pub(crate) fn class(it: &IUIAutomationElement) -> String {
+    // SAFETY: reads what was already fetched.
+    let class = unsafe { it.CachedClassName() }.unwrap_or_default();
+    String::from_utf16_lossy(&class)
+}
+
+/// Whether what's inside most likely only repeats what it already says. Looking
+/// costs as much as reading another element.
+fn only_repeats(it: &IUIAutomationElement, element: &Element) -> bool {
+    let kind = element.kind;
+    if kind == UIA_TreeItemControlTypeId {
+        // SAFETY: reads what was already fetched.
+        let state =
+            unsafe { it.GetCachedPropertyValue(UIA_ExpandCollapseExpandCollapseStatePropertyId) };
+        let state = state.and_then(|state| i32::try_from(&state));
+        return state == Ok(ExpandCollapseState_Collapsed.0);
+    }
+    let is_named = !element.name.is_empty();
+    is_named && [UIA_HyperlinkControlTypeId, UIA_SplitButtonControlTypeId].contains(&kind)
+}
+
+/// These say everything themselves.
 fn can_hold_things(kind: UIA_CONTROLTYPE_ID) -> bool {
     ![
         UIA_ButtonControlTypeId,

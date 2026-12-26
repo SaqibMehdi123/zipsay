@@ -23,7 +23,7 @@ use crate::act::{CannotAct, Proof, SOON, unless_busy, wait_for};
 use crate::address::Address;
 use crate::batch::Batch;
 use crate::excel::Worker;
-use crate::see::{Eyes, is_healthy};
+use crate::see::{Eyes, class, is_healthy};
 use crate::text::{for_a_cell, groups};
 use crate::typing::{
     Keyboard, LONGEST, Place, SETTLED, cell_editor, compare, has_the_keyboard,
@@ -44,9 +44,7 @@ const EXCEL_IS_BUSY: u32 = 0x800A_C472;
 /// its address. Asking for them one by one while Excel takes in a text has also
 /// left that part of Excel stuck.
 pub(crate) fn is_sheet(it: &IUIAutomationElement) -> bool {
-    // SAFETY: reads what was already fetched.
-    let class = unsafe { it.CachedClassName() }.unwrap_or_default();
-    String::from_utf16_lossy(&class) == SHEET
+    class(it) == SHEET
 }
 
 /// Which cells are in view, such as "$A$1:$T$25".

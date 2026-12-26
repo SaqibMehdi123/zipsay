@@ -48,12 +48,14 @@ mod id {
     pub const SLOW: i32 = 121;
     pub const SHEET: i32 = 122;
     pub const DESK: i32 = 123;
+    pub const STUCK: i32 = 124;
 }
 
 #[cfg(windows)]
 mod app {
     use std::cell::{self, RefCell};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
@@ -68,13 +70,14 @@ mod app {
     use windows::Win32::UI::Accessibility::LresultFromObject;
     use windows::Win32::UI::Accessibility::{
         IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
-        IRawElementProviderSimple_Impl, IScrollProvider, IScrollProvider_Impl, IValueProvider,
-        IValueProvider_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
-        ProviderOptions_UseComThreading, ScrollAmount, ScrollAmount_LargeIncrement,
-        UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
-        UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId,
-        UIA_ScrollPatternId, UIA_ValuePatternId, UiaHostProviderFromHwnd,
-        UiaReturnRawElementProvider, UiaRootObjectId,
+        IRawElementProviderSimple_Impl, IScrollProvider, IScrollProvider_Impl, IToggleProvider,
+        IToggleProvider_Impl, IValueProvider, IValueProvider_Impl, ProviderOptions,
+        ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading, ScrollAmount,
+        ScrollAmount_LargeIncrement, ToggleState, ToggleState_Off, ToggleState_On,
+        UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ControlTypePropertyId,
+        UIA_DataItemControlTypeId, UIA_InvokePatternId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+        UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+        UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DELETE, VK_ESCAPE, VK_RETURN};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -262,6 +265,77 @@ mod app {
                 MessageBoxW(Some(window), w!("Sure?"), DIALOG_TITLE, MB_OK);
             }
             Ok(())
+        }
+    }
+
+    /// A tick box that keeps its whole program busy before it changes.
+    #[implement(IRawElementProviderSimple, IToggleProvider)]
+    struct Stuck(
+        /// A window handle, as a number that any thread may hold.
+        usize,
+    );
+
+    static STUCK_TICK: AtomicBool = AtomicBool::new(false);
+
+    impl IRawElementProviderSimple_Impl for Stuck_Impl {
+        fn ProviderOptions(&self) -> Result<ProviderOptions> {
+            Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+        }
+
+        fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+            if pattern == UIA_TogglePatternId {
+                Ok(IToggleProvider::from(Stuck(self.0)).into())
+            } else {
+                Err(Error::empty())
+            }
+        }
+
+        fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+            Ok(if property == UIA_ControlTypePropertyId {
+                VARIANT::from(UIA_CheckBoxControlTypeId.0)
+            } else {
+                VARIANT::default()
+            })
+        }
+
+        fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+            // SAFETY: the window belongs to this program.
+            unsafe { UiaHostProviderFromHwnd(HWND(self.0 as *mut _)) }
+        }
+    }
+
+    impl IToggleProvider_Impl for Stuck_Impl {
+        fn Toggle(&self) -> Result<()> {
+            sleep(Duration::from_secs(2));
+            STUCK_TICK.fetch_xor(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn ToggleState(&self) -> Result<ToggleState> {
+            Ok(if STUCK_TICK.load(Ordering::SeqCst) {
+                ToggleState_On
+            } else {
+                ToggleState_Off
+            })
+        }
+    }
+
+    unsafe extern "system" fn on_stuck(
+        window: HWND,
+        message: u32,
+        first: WPARAM,
+        second: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: passes on exactly what Windows gave us.
+        unsafe {
+            if message == WM_GETOBJECT && second.0 as i32 == UiaRootObjectId {
+                let provider: IRawElementProviderSimple = Stuck(window.0 as usize).into();
+                UiaReturnRawElementProvider(window, first, second, &provider)
+            } else if message == WHERE {
+                LRESULT(STUCK_TICK.load(Ordering::SeqCst).into())
+            } else {
+                DefWindowProcW(window, message, first, second)
+            }
         }
     }
 
@@ -744,6 +818,11 @@ mod app {
                 ..Default::default()
             });
             RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(on_stuck),
+                lpszClassName: w!("ZipsayStuck"),
+                ..Default::default()
+            });
+            RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(on_blocking),
                 lpszClassName: w!("ZipsayBlocking"),
                 ..Default::default()
@@ -793,11 +872,12 @@ mod app {
             add(button, w!("Count"), id::COUNT, 0, 26);
             add(button, w!("Late"), id::LATE, 0, 26);
             add(button, w!("Nothing"), id::NOTHING, 0, 26);
-            add(button, w!("Dialog"), id::DIALOG, 0, 26);
-            add(button, w!("Menu"), id::MENU, 0, 26);
-            add(button, w!("Grey"), id::GREY, WS_DISABLED.0 as i32, 26);
+            add(button, w!("Dialog"), id::DIALOG, 0, 20);
+            add(button, w!("Menu"), id::MENU, 0, 20);
+            add(button, w!("Grey"), id::GREY, WS_DISABLED.0 as i32, 20);
             add(button, w!("Tick"), id::TICK, BS_AUTOCHECKBOX, 26);
             add(w!("ZipsayBlocking"), w!("Blocking"), id::BLOCKING, 0, 26);
+            add(w!("ZipsayStuck"), w!("Stuck"), id::STUCK, 0, 14);
             add(w!("ZipsayCell"), w!("Cell"), id::CELL, 0, 20);
             let desk = add(w!("XLDESK"), w!("Desk"), id::DESK, 0, 20);
             CreateWindowExW(
@@ -1047,7 +1127,10 @@ mod trial {
         fn press(&mut self, name: &str) -> Result<Proof, CannotAct> {
             let started = Instant::now();
             let view = self.look();
-            let result = self.eyes.press(&view, Self::place(&view, name, &[]), never);
+            let result = self
+                .eyes
+                .press(&view, Self::place(&view, name, &[]), never)
+                .map(|done| done.proof);
             self.times.push(started.elapsed());
             result
         }
@@ -1122,6 +1205,11 @@ mod trial {
             self.check("a menu", menu, Ok(Proof::SomethingChanged));
             let nothing = self.press("Nothing");
             self.check("a dead button", nothing, Ok(Proof::Nothing));
+            // It does it in the end, so "nothing happened" would be wrong.
+            let stuck = self.press("Stuck");
+            self.check("a stuck app", stuck, Err(CannotAct::NotAnswering));
+            let ticked = self.app.ask(id::STUCK, app::WHERE, 0, 0);
+            self.check("it was ticked later", ticked, 1);
             let grey = self.press("Grey");
             self.check("a grey button", grey, Err(CannotAct::Disabled));
             let stubborn = self.fill("Stubborn", "hello");
@@ -1153,10 +1241,13 @@ mod trial {
             let view = self.look();
             let count = Self::place(&view, "Count", &[]);
             self.app.rename(id::COUNT, "Delete everything");
-            let changed = self.eyes.press(&view, count, never);
+            let changed = self.eyes.press(&view, count, never).map(|done| done.proof);
             self.check("a renamed button", changed, Err(CannotAct::Changed));
             self.app.rename(id::COUNT, "Count");
-            let stopped = self.eyes.press(&view, count, || true);
+            let stopped = self
+                .eyes
+                .press(&view, count, || true)
+                .map(|done| done.proof);
             self.check("after a stop", stopped, Err(CannotAct::Stopped));
             let same = self.app.text(id::RESULT);
             self.check("neither was pressed", same, label);
@@ -1184,7 +1275,10 @@ mod trial {
                 let before = self.app.text(id::RESULT);
                 let view = self.look();
                 let count = Self::place(&view, "Count", &[]);
-                let clicked = self.eyes.click(&view, count, Button::Left, never, send);
+                let clicked = self
+                    .eyes
+                    .click(&view, count, Button::Left, never, send)
+                    .map(|done| done.proof);
                 self.check("a click", clicked, Ok(Proof::SomethingChanged));
                 let after = self.app.text(id::RESULT);
                 self.check("it was clicked", after != before, true);
@@ -1192,7 +1286,10 @@ mod trial {
             let before = self.app.ask(id::TICK, BM_GETCHECK, 0, 0);
             let view = self.look();
             let tick = Self::place(&view, "Tick", &[]);
-            let ticked = self.eyes.click(&view, tick, Button::Left, never, send);
+            let ticked = self
+                .eyes
+                .click(&view, tick, Button::Left, never, send)
+                .map(|done| done.proof);
             self.check("a click on a tick box", ticked, Ok(Proof::Seen));
             let after = self.app.ask(id::TICK, BM_GETCHECK, 0, 0);
             self.check("it's ticked", after, 1 - before);
@@ -1202,7 +1299,10 @@ mod trial {
                 let view = self.look();
                 let list = view.elements.iter().position(|e| e.kind.0 == LIST);
                 let list = list.expect("the list is there");
-                let turned = self.eyes.wheel(&view, list, towards, never, send);
+                let turned = self
+                    .eyes
+                    .wheel(&view, list, towards, never, send)
+                    .map(|done| done.proof);
                 self.check("the wheel", turned, Ok(Proof::SomethingChanged));
                 let after = self.app.ask(id::LIST, LB_GETTOPINDEX, 0, 0);
                 self.check(
@@ -1227,12 +1327,18 @@ mod trial {
                 })
             };
             self.check("the cover was moved", moved.is_ok(), true);
-            let covered = self.eyes.click(&view, count, Button::Left, never, send);
+            let covered = self
+                .eyes
+                .click(&view, count, Button::Left, never, send)
+                .map(|done| done.proof);
             self.check("a covered button", covered, Err(CannotAct::Covered));
             let same = self.app.text(id::RESULT);
             self.check("it wasn't clicked", same, before);
             let grey = Self::place(&view, "Grey", &[]);
-            let grey = self.eyes.click(&view, grey, Button::Left, never, send);
+            let grey = self
+                .eyes
+                .click(&view, grey, Button::Left, never, send)
+                .map(|done| done.proof);
             self.check("a click on a grey button", grey, Err(CannotAct::Disabled));
         }
 
@@ -1444,7 +1550,7 @@ mod trial {
             self.check(name, pressed, Ok(Proof::SomethingChanged));
             println!("{name}, which opens a dialog, took {took:.0?}");
             // The dialog is in the way now, so nothing behind it may be pressed.
-            let behind = self.eyes.press(&view, count, never);
+            let behind = self.eyes.press(&view, count, never).map(|done| done.proof);
             self.check("behind a dialog", behind, Err(CannotAct::Disabled));
             self.close_the_dialog();
         }
