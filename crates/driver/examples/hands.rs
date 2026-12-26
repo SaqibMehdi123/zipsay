@@ -43,7 +43,7 @@ fn main() {
 #[cfg(windows)]
 mod hands {
     use std::fmt::Write;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -98,12 +98,7 @@ mod hands {
         }
         let mut place = find(&view);
         if place.is_none() && (view.closed || !view.complete) {
-            let longer = Limits {
-                time: Duration::from_secs(1),
-                elements: 1000,
-                thorough: true,
-                ..quick
-            };
+            let longer = Limits::thorough();
             if let Ok(more) = eyes.look(window, From::Top, &longer, never) {
                 place = find(&more);
                 view = more;

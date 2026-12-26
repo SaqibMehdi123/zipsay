@@ -17,6 +17,7 @@ pub fn use_real_pixels() {
 }
 
 pub mod address;
+pub mod answer;
 pub mod batch;
 pub mod protocol;
 pub mod text;

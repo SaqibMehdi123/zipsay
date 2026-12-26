@@ -93,7 +93,7 @@ thread_local! {
 }
 
 /// Using our own windows, such as the Stop button, isn't taking over.
-fn is_ours(window: HWND) -> bool {
+pub(crate) fn is_ours(window: HWND) -> bool {
     let mut process = 0;
     // SAFETY: `process` is valid for writing.
     unsafe {

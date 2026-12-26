@@ -22,7 +22,7 @@ use windows::Win32::System::Pipes::{PIPE_NOWAIT, SetNamedPipeHandleState};
 use windows::Win32::System::Threading::WaitForSingleObject;
 use zipsay_driver::batch::{Batch, Pressed};
 use zipsay_driver::input;
-use zipsay_driver::protocol::{Control, Outcome, Reply, Request};
+use zipsay_driver::protocol::{Control, Outcome, Permit, Reply, Request, Task};
 use zipsay_guard::Rule;
 
 use crate::lock;
@@ -37,6 +37,8 @@ const USUALLY_GONE_WITHIN: Duration = Duration::from_millis(20);
 const GONE_WITHIN: Duration = Duration::from_secs(2);
 /// A batch takes well under a millisecond, so this means something is stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(2);
+/// Looking and checking take longer, above all when an app is slow to answer.
+const LOST_AFTER: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunError {
@@ -77,10 +79,18 @@ pub struct Ended {
     pub report: StopReport,
 }
 
-/// Used for one batch at a time.
+/// What the driver says while it works on a task.
+pub(crate) enum Step<'a> {
+    /// It wants to send this. The answer decides.
+    MaySend(&'a Batch),
+    /// How sending it went. The answer doesn't matter.
+    Went(Outcome),
+}
+
+/// Used for one task at a time.
 struct Lane {
     requests: ChildStdin,
-    finished: Receiver<(u32, Outcome)>,
+    replies: Receiver<Reply>,
     next_id: u32,
 }
 
@@ -149,16 +159,16 @@ impl Session {
         let (Some(requests), Some(mut replies)) = (child.stdin.take(), child.stdout.take()) else {
             unreachable!("both were asked for above");
         };
-        let (finished_in, finished) = mpsc::channel();
+        let (replies_in, answers) = mpsc::channel();
         let (stopped_in, stopped) = mpsc::channel();
         let (ready_in, ready) = mpsc::channel();
         thread::spawn(move || {
             // Ends when the driver does, which also tells anyone waiting.
             while let Ok(reply) = Reply::read_from(&mut replies) {
                 let _ = match reply {
-                    Reply::Finished { id, outcome } => finished_in.send((id, outcome)).is_ok(),
                     Reply::Stopped => stopped_in.send(()).is_ok(),
                     Reply::Ready => ready_in.send(()).is_ok(),
+                    other => replies_in.send(other).is_ok(),
                 };
             }
         });
@@ -172,7 +182,7 @@ impl Session {
             control: Mutex::new(control),
             lane: Mutex::new(Lane {
                 requests,
-                finished,
+                replies: answers,
                 next_id: 0,
             }),
             stopped: Mutex::new(stopped),
@@ -197,23 +207,58 @@ impl Session {
     /// Sends a batch and waits until the driver has dealt with it.
     pub fn run(&self, batch: Batch) -> Result<Outcome, RunError> {
         let mut lane = lock(&self.lane);
+        *lock(&self.in_flight) = batch.pressed();
+        let id = self.request(&mut lane, Task::Send(batch))?;
+        match answer(&lane, STUCK_AFTER)? {
+            Reply::Finished { id: of, outcome } if of == id => {
+                *lock(&self.in_flight) = Pressed::default();
+                Ok(outcome)
+            }
+            _ => Err(RunError::Stuck),
+        }
+    }
+
+    fn request(&self, lane: &mut Lane, task: Task) -> Result<u32, RunError> {
         if self.stopping.load(Ordering::SeqCst) {
             return Err(RunError::Stopped);
         }
         let id = lane.next_id;
         lane.next_id = id.wrapping_add(1);
-        *lock(&self.in_flight) = batch.pressed();
-        let request = Request { id, batch };
-        if request.write_to(&mut lane.requests).is_err() {
-            return Err(RunError::Stopped);
-        }
-        match lane.finished.recv_timeout(STUCK_AFTER) {
-            Ok((answered, outcome)) if answered == id => {
-                *lock(&self.in_flight) = Pressed::default();
-                Ok(outcome)
+        let sent = Request { id, task }.write_to(&mut lane.requests);
+        sent.map(|()| id).map_err(|_| RunError::Stopped)
+    }
+
+    /// Gives the driver a task that it works on by itself, and returns its last
+    /// answer with the number of the task. `on_step` hears about everything it
+    /// wants to send in the meantime.
+    pub(crate) fn ask(
+        &self,
+        task: Task,
+        mut on_step: impl FnMut(Step) -> bool,
+    ) -> Result<(u32, Reply), RunError> {
+        let mut lane = lock(&self.lane);
+        let id = self.request(&mut lane, task)?;
+        loop {
+            match answer(&lane, LOST_AFTER)? {
+                Reply::MaySend { id: of, batch } if of == id => {
+                    let yes = on_step(Step::MaySend(&batch));
+                    if yes {
+                        *lock(&self.in_flight) = batch.pressed();
+                    }
+                    let permit = Permit { id, yes };
+                    if permit.write_to(&mut lane.requests).is_err() {
+                        return Err(RunError::Stopped);
+                    }
+                }
+                Reply::Finished { id: of, outcome } if of == id => {
+                    *lock(&self.in_flight) = Pressed::default();
+                    on_step(Step::Went(outcome));
+                }
+                last @ (Reply::Looked { id: of, .. } | Reply::Acted { id: of, .. }) if of == id => {
+                    return Ok((id, last));
+                }
+                _ => return Err(RunError::Stuck),
             }
-            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => Err(RunError::Stuck),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(RunError::Stopped),
         }
     }
 
@@ -232,11 +277,10 @@ impl Session {
             // It may have ended by itself already, which is just as good.
             let _ = child.kill();
         }
+        let process = HANDLE(child.as_raw_handle());
         let gone_within = |time: Duration| {
             // SAFETY: the handle is open for as long as `child` exists.
-            let waited = unsafe {
-                WaitForSingleObject(HANDLE(child.as_raw_handle()), time.as_millis() as u32)
-            };
+            let waited = unsafe { WaitForSingleObject(process, time.as_millis() as u32) };
             waited == WAIT_OBJECT_0
         };
         // Killing a program doesn't release its keys, so we do it.
@@ -248,6 +292,8 @@ impl Session {
         let mut gone = gone_within(USUALLY_GONE_WITHIN);
         release_keys();
         if !gone {
+            // It said that it stopped, but it has to be gone as well.
+            let _ = child.kill();
             gone = gone_within(GONE_WITHIN);
             // Its last key press may have come after our first release.
             release_keys();
@@ -270,6 +316,15 @@ impl Session {
     pub fn process_id(&self) -> u32 {
         lock(&self.child).id()
     }
+}
+
+fn answer(lane: &Lane, within: Duration) -> Result<Reply, RunError> {
+    lane.replies
+        .recv_timeout(within)
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => RunError::Stuck,
+            mpsc::RecvTimeoutError::Disconnected => RunError::Stopped,
+        })
 }
 
 impl Drop for Session {

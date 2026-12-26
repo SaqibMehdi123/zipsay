@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, BSTR, Error, Interface};
 
+pub use crate::answer::{CannotAct, Proof, Towards};
 use crate::batch::{Batch, Button, Input};
 use crate::see::{CannotLook, Element, Eyes, From, Limits, View, describe, is_healthy};
 
@@ -43,68 +44,6 @@ pub struct Done {
 impl std::convert::From<Proof> for Done {
     fn from(proof: Proof) -> Self {
         Self { proof, now: None }
-    }
-}
-
-/// What we saw afterwards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Proof {
-    /// Exactly what we wanted: the box holds the text, or the tick has changed.
-    Seen,
-    /// It arrived, but the app made something else of it. Excel turns "1/2" into
-    /// a date, and many apps correct spelling.
-    Altered,
-    /// Something changed after it, but we can't tell whether that was us.
-    SomethingChanged,
-    /// Nothing changed, so we aren't sure that it did anything.
-    Nothing,
-}
-
-/// Nothing was done, except perhaps after `NotAnswering` or `Stopped`. When
-/// typing, a part of the text may already be there after any of these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CannotAct {
-    /// It isn't there any more.
-    Gone,
-    /// It is now something else than what we saw, so look again first.
-    Changed,
-    /// It is greyed out or read-only, or a dialog is in the way.
-    Disabled,
-    /// We never touch password boxes.
-    Secret,
-    /// It can't do this. The mouse or keyboard may still work.
-    Unsupported,
-    /// Something else is on top of it, so a click would land there.
-    Covered,
-    /// It is already scrolled all the way.
-    AtTheEnd,
-    NotAnswering,
-    Stopped,
-    Refused,
-    /// The text has a line break or another character that does something.
-    NotText,
-    /// It isn't the address of a single cell in this sheet.
-    NoSuchCell,
-    /// What we'd type would end up in another place.
-    KeyboardElsewhere,
-    /// Somebody holds down Ctrl, Shift, Alt or the Windows key.
-    KeyHeldDown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Towards {
-    Up,
-    Down,
-}
-
-impl std::convert::From<CannotLook> for CannotAct {
-    fn from(error: CannotLook) -> Self {
-        match error {
-            CannotLook::Gone => Self::Gone,
-            CannotLook::NotAnswering => Self::NotAnswering,
-            CannotLook::Stopped => Self::Stopped,
-            CannotLook::Refused => Self::Refused,
-        }
     }
 }
 

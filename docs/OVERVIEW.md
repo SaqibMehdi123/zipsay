@@ -64,7 +64,7 @@ Think of it as a few helpers who each do one job and don't fully trust each othe
 - **The Hands are a separate program**, so the stop button can shut them down even if something is stuck.
 - **It reads buttons and text directly from the app when it can.** That's quicker and more accurate than studying a picture of the screen, which is the backup.
 
-It's written in Rust and uses Windows' own buttons and text boxes, so there's no hidden web browser taking up memory. Small prototypes still have to prove this works well.
+It's written in Rust and uses Windows' own buttons and text boxes, so there's no hidden web browser taking up memory. Small prototypes have shown that this works.
 
 ## Staying safe
 

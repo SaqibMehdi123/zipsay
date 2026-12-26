@@ -29,6 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
 };
 
+pub use crate::answer::CannotLook;
+use crate::protocol::{Scene, Thing};
 use crate::sheet::{cells_in_view, is_sheet, sheet_with_the_keyboard};
 
 /// An app that can't answer an empty message this quickly is in trouble.
@@ -45,6 +47,18 @@ pub struct Limits {
     /// Also look inside things that rarely hold anything new, or that take longer
     /// to read than everything else, such as the toolbars of Office apps.
     pub thorough: bool,
+}
+
+impl Limits {
+    /// For when a quick look didn't find it.
+    pub fn thorough() -> Self {
+        Self {
+            time: Duration::from_secs(1),
+            elements: 1000,
+            thorough: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Limits {
@@ -108,6 +122,33 @@ impl View {
         top.unwrap_or_default()
     }
 
+    /// What Zipsay gets to know about it.
+    pub fn scene(&self) -> Scene {
+        let things = self.elements.iter().map(|element| {
+            let RECT {
+                left,
+                top,
+                right,
+                bottom,
+            } = element.area;
+            Thing {
+                parent: element.parent.map(|parent| parent as u32),
+                kind: element.kind.0,
+                name: element.name.clone(),
+                area: [left, top, right, bottom],
+                enabled: element.enabled,
+                focused: element.focused,
+                secret: element.secret,
+            }
+        });
+        Scene {
+            things: things.collect(),
+            cells: self.cells.clone(),
+            closed: self.closed,
+            complete: self.complete,
+        }
+    }
+
     /// Whether something else is there now. If one of them was cut off, only the
     /// part that both have counts. Both must have begun in the same place.
     pub fn differs_from(&self, other: &View) -> bool {
@@ -135,18 +176,6 @@ impl fmt::Debug for View {
             .field("took", &self.took)
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CannotLook {
-    /// The window has been closed.
-    Gone,
-    /// The app is stuck. Leave it alone and tell the person.
-    NotAnswering,
-    /// Zipsay was stopped.
-    Stopped,
-    /// Windows wouldn't let us.
-    Refused,
 }
 
 /// Keep one of these, because starting it takes a while.

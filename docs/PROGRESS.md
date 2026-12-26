@@ -1,15 +1,15 @@
 # Progress
 
-Last updated: 26 December 2026. Current phase: **1, prototypes**. There is no app yet.
+Last updated: 26 December 2026. Current phase: **2, seeing and acting**. There is no app yet.
 
 ## Where we are
 
 | Phase | Status |
 |---|---|
 | 0. Research and plan | Done, apart from the open questions below |
-| 1. Prototypes | In progress |
-| 2. Seeing and acting | Not started |
-| 3. Safety and stopping | Not started |
+| 1. Prototypes | Done, apart from the [open questions](#still-open) below |
+| 2. Seeing and acting | In progress |
+| 3. Safety and stopping | Partly built in phase 1: the stop key, noticing a person, the approval window |
 | 4. Built-in commands | Not started |
 | 5. AI models | Not started |
 | 6. Voice | Not started |
@@ -36,11 +36,16 @@ Last updated: 26 December 2026. Current phase: **1, prototypes**. There is no ap
 - Automatic checks on every change: formatting, tests on Windows and Linux, licences and known vulnerabilities. Mac is checked once a week
 - First draft of the [20 tasks](TASKS.md) and the [overview](OVERVIEW.md)
 
+- [Faster steps](#22-look-less-and-only-once) in Chrome, Explorer and Excel
+- [Reading, acting and typing in the separate driver program](#23-the-driver-asks-before-it-types), with a [trial](../crates/app/examples/turn_trial.rs) that stops it halfway
+
 **In progress**
-- Getting read, act and read again under half a second in Excel, Chrome and Explorer too
+- Keeping a second driver ready, so that the next task can start at once after a stop
 
 **Next**
-- A settings window, once there is something to set
+- Leaving an app alone for the rest of the session once it has stopped answering
+- Beginning to read as soon as the shortcut is pressed
+- A settings window, once there is something to set (phase 5)
 
 ## Decisions
 
@@ -171,7 +176,7 @@ Notepad sometimes ignores the first request to scroll. If nothing moves within a
 | Excel | 150 of 150 | 150 of 150 | 0.60 s | 1.40 s | 0.84 s | 1.91 s |
 
 Paint kept answering with both. With nobody at the computer, ours never thought that a person had taken over.
-**What we missed:** we wanted 95% of these under half a second. Chrome, Explorer and Excel are still above that.
+**What we missed:** we wanted 95% of these under half a second. Chrome, Explorer and Excel were still above that. [Later](#22-look-less-and-only-once) we got closer.
 **What the comparison taught us:** in Notepad, ours first got 116 of 120, because of the ignored scroll described above. The table shows the runs after that fix.
 **To be fair:** we wrote the test, and it was made for our driver first. Cua had its pointer animation, usage reporting and update check switched off, and we used the way of acting that worked best for it in each app. It also does things ours doesn't, such as working on a Mac or in a minimised window. These numbers say nothing about those. Except for Chrome, the times are the middle of several rounds.
 **Another reason:** on Windows, Cua's clicks and key presses carry no mark, so we couldn't tell them from yours. Stopping the moment you take over depends on that.
@@ -211,6 +216,28 @@ The test app now also has a slow box, one that corrects your spelling, one that 
 
 The odd cases are things like frozen rows, hidden rows, merged cells, a locked sheet, a cell under a chart, a value that isn't allowed, and a person who is typing in another cell. We switched off four protections one at a time, and the trial noticed each of them.
 **Cost:** this only works in Excel. Other spreadsheets need their own way. When Excel leaves a question open, typing takes about 0.7 s.
+
+### 22. Look less, and only once
+**Why:** almost all the time goes into the app answering our questions. So we ask fewer. The look that checks one action is also the look that begins the next. And we don't look inside things that rarely hold anything new, such as a link, a closed folder or the toolbars of Office apps, unless we can't find what we need.
+**Tested:** the same actions as in the [comparison](#19-keep-our-own-driver), in one run of 45 to 50 per app. All of them worked, except for one press in Explorer that the separate check couldn't confirm. As before, the times cover reading, acting and reading again.
+
+| App | Middle: before | Middle: now | 95% within: before | 95% within: now | Middle when the last look is reused |
+|---|---|---|---|---|---|
+| Chrome | 0.40 s | 0.38 s | 0.59 s | 0.47 s | 0.20 s |
+| Explorer | 0.44 s | 0.46 s | 0.53 s | 0.54 s | 0.23 s |
+| Excel | 0.60 s | 0.26 s | 0.84 s | 0.63 s | 0.15 s |
+
+**What we missed:** the goal was 95% under half a second. Chrome is there. Explorer isn't, because everything in its window is worth reading. In Excel, the buttons at the top still take about 0.63 s. We accept both, because every next step is a lot faster.
+**Tried and dropped:** Windows 11 can [read many things in one request](https://learn.microsoft.com/en-us/uwp/api/windows.ui.uiautomation.core.coreautomationremoteoperation?view=winrt-22621). It was fast, but it missed a part of what's there in all three apps.
+**When the laptop is out of memory:** all of this gets slower, and Excel needed up to 2 seconds. It also showed a mistake: when an app was too slow to answer, we sometimes said that nothing had happened, although it did happen a little later. Doing it again would then do it twice. Now we only say "nothing happened" when the app itself says so, and otherwise that it isn't answering.
+**Still to do:** the trial with badly behaved controls has to pass three times in a row on a laptop with enough free memory. That day it passed about half the time, and the version from before these changes failed in the same way.
+
+### 23. The driver asks before it types
+**Why:** reading and pressing now also happen in the [separate program](#13-the-part-that-clicks-and-types-is-a-separate-program), so the stop key ends those too. That program decides by itself when to send the next letters or click. But Zipsay has to know about them beforehand, or it would take them for yours. So the driver asks each time, Zipsay announces it, and only then may it go out. Zipsay can also say no.
+**Also refused:** looking at Zipsay's own windows, so that nothing can press Yes through us, and acting on a look from too long ago.
+**Tested:** on a small test window, 60 of 60 actions worked, with a middle time of 0.14 s. We stopped it ten times while it typed a long text, five times with the stop key and five times as a person pressing a key. It ended within 9 ms each time, and nothing arrived afterwards. The [earlier trials](#13-the-part-that-clicks-and-types-is-a-separate-program) for stopping, taking over and clicking still pass. With the rule about our own windows switched off, the trial fails.
+**What the test caught:** once, the driver said that it had stopped, but was still closing 2 seconds later. It now ends at once, and Zipsay ends it if it doesn't.
+**Cost:** one more round trip for every 16 letters.
 
 ## Still open
 
